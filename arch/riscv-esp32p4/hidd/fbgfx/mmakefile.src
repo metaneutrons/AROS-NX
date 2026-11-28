@@ -1,0 +1,23 @@
+include $(SRCDIR)/config/aros.cfg
+
+#
+# The ESP32-P4 framebuffer HIDD. It started as the Raspberry Pi driver in
+# arch/aarch64-raspi/hidd/fbgfx; the module keeps the name fbgfx.
+#
+#MM hidd-esp32p4-fbgfx : kernel-hidd-gfx-includes
+
+FILES	:=	\
+	fbgfx_init \
+	fbgfx_hiddclass \
+	fbgfx_displayclass \
+	fbgfx_support \
+	fbgfx_bitmapclass
+
+USER_LDFLAGS := -static
+
+USER_CPPFLAGS := \
+               -D__OOP_NOATTRBASES__ -I$(GENINCDIR)
+
+%build_module mmake=hidd-esp32p4-fbgfx \
+  modname=fbgfx modtype=hidd \
+  files=$(FILES)

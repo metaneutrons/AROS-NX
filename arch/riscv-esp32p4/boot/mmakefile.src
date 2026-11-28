@@ -8,25 +8,56 @@
 #   debug.library and timer.device; everything else the cold start needs
 #   comes from here.
 #
-#   This is the headless base: no display, storage or input drivers yet, so
-#   there is no boot volume and DOS is not part of it.
+#   It carries the graphics stack up to Intuition on the panel the kernel
+#   brings up (fbgfx). No storage driver yet, so there is no boot volume
+#   and DOS is not part of it.
 #
 
 include $(SRCDIR)/config/aros.cfg
 include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
 
-PKG_LIBS      := aros utility oop
+PKG_LIBS      := aros utility oop graphics layers keymap intuition
 PKG_LIBS_ARCH := expansion
+PKG_HIDDS     := hiddclass gfx inputclass keyboard mouse fbgfx
+PKG_DEVS      := input keyboard gameport
+PKG_RES       :=
+
+# P4_C2_SCREEN=1: a test resident that opens an Intuition screen with two
+# overlapping windows on the panel, to see the graphics stack draw
+ifdef P4_C2_SCREEN
+PKG_RES       += c2screen
+endif
 
 #MM kernel-package-esp32p4-riscv : \
 #MM     kernel-aros \
 #MM     kernel-utility \
 #MM     kernel-oop \
+#MM     kernel-graphics \
+#MM     kernel-layers \
+#MM     kernel-keymap \
+#MM     kernel-intuition \
+#MM     kernel-hidd \
+#MM     kernel-hidd-gfx \
+#MM     kernel-hidd-input \
+#MM     kernel-hidd-kbd \
+#MM     kernel-hidd-mouse \
+#MM     hidd-esp32p4-fbgfx \
+#MM     kernel-input \
+#MM     kernel-keyboard \
+#MM     kernel-gameport \
+#MM     kernel-c2screen-esp32p4-riscv \
 #MM     kernel-expansion
 
 %make_package mmake=kernel-package-esp32p4-riscv \
     file=$(AROSARCHDIR)/aros-bsp.pkg \
-    libs="$(PKG_LIBS)" arch_libs="$(PKG_LIBS_ARCH)"
+    libs="$(PKG_LIBS)" arch_libs="$(PKG_LIBS_ARCH)" \
+    res="$(PKG_RES)" devs="$(PKG_DEVS)" hidds="$(PKG_HIDDS)"
+
+USER_LDFLAGS := -static
+
+%build_module mmake=kernel-c2screen-esp32p4-riscv \
+    modname=c2screen modtype=resource version=$(AROS_TARGET_PLATFORM) \
+    files="c2screen"
 
 # The package and the flash development volume share the arosbsp
 # partition; a package over the board's limit would have the loader read
