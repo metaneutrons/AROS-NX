@@ -86,16 +86,20 @@
  * ROM loader has its own stack somewhere above, and a second stage
  * bootloader would be sitting at 0x4FF29ED0. Once this kernel is running
  * neither is true any more - the loader is finished and the stack is ours
- * - so at runtime the low window reaches much further up, stopping below
- * the variables the ROM keeps for itself from about 0x4FF3FFC8. Leaving
- * those alone costs nothing and keeps the ROM's own routines usable.
+ * - so at runtime the low window reaches further up. It stops at
+ * 0x4FF3AFC0, below what the ROM still uses (ESP-IDF's bootloader.ld.in):
+ * 0x4FF3AFC0 - 0x4FF3FBA4 is the stack the second core runs on while it
+ * starts in the ROM, which happens after Exec has the heap, and
+ * 0x4FF3FBA4 - 0x4FF40000 is the ROM's own .bss and .data, which its
+ * cache and flash routines use. A heap reaching into the first had its
+ * contents overwritten by hart 1's ROM start-up frames.
  *
  * The high window at 0x4FF40000 is whatever the L2 cache has not taken.
  * The cache is carved from the top of SRAM on this silicon and its size
  * is set by software - not by us, so far - which is why it is read from
  * the controller rather than assumed.
  */
-#define P4_HEAP_LOW_END         0x4FF3FFC0UL
+#define P4_HEAP_LOW_END         0x4FF3AFC0UL
 #define P4_HEAP_HIGH_BASE       0x4FF40000UL
 #define P4_HEAP_HIGH_SPAN       0x80000UL
 
