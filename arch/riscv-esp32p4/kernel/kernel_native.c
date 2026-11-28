@@ -187,6 +187,7 @@ void krnP4TrapHandler(struct ExceptionContext *ctx, unsigned long mcause,
     unsigned long cause = code;
     int clear = 0;
 
+
     if (mcause & RV_CAUSE_INTERRUPT)
     {
         unsigned int me = p4_hart();
@@ -225,6 +226,26 @@ void krnP4TrapHandler(struct ExceptionContext *ctx, unsigned long mcause,
                 }
             }
             cause = RV_CAUSE_INTERRUPT | RV_IRQ_SOFT;
+        }
+        else if (code == P4_DSI_DMA_LINE)
+        {
+            /*
+             * One complete framebuffer per interrupt. The DesignWare item
+             * clears its VALID bit when consumed, so the channel is re-armed
+             * here, on the platform's own path: the scanout starts before
+             * Exec and kernel.resource exist and must keep running across
+             * their start.
+             *
+             * traps.S releases one level of nesting on every exit, and
+             * krnTrapHandler() takes it on entry; this path does not go
+             * through krnTrapHandler(), so it takes the level itself.
+             * Without it every frame left the depth one lower, no later
+             * trap counted as outermost, and the scheduler never ran.
+             */
+            KRN_TRAPDEPTH++;
+            krnP4ScanoutDmaInterrupt();
+            krnCLICClear(code);
+            return;
         }
         else
         {

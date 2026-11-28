@@ -35,6 +35,8 @@ CFILES := \
         _displayalert \
         appdesc \
         cpuclock \
+        dsi_phy \
+        dsi_scanout \
         flash_ab_layout \
         getsystemattr \
         kernel_cache \
@@ -42,6 +44,7 @@ CFILES := \
         kernel_console \
         kernel_consoletask \
         kernel_debug \
+        kernel_display \
         kernel_elf \
         kernel_flash \
         kernel_native \
@@ -53,6 +56,8 @@ CFILES := \
         kernel_wdt \
         kernel_wdtcanary \
         maygetchar \
+        panel_power \
+        $(P4_BOARD_PANEL_TABLE) \
         platform_init \
         psram_init \
         psram_tuning
@@ -61,6 +66,12 @@ AFILES := \
         startup \
         traps \
         secondary_smp
+
+# P4_DISPLAY_TESTCARD=1: colour bars on the boot surface instead of black,
+# to see that the frame arrives from PSRAM in the expected order
+ifdef P4_DISPLAY_TESTCARD
+P4_DEBUG_CPPFLAGS += -DP4_DISPLAY_TESTCARD
+endif
 
 # P4_S4_TEST=1: the SMP acceptance test, a cold-start resident that runs
 # bound task pairs on both harts (kernel_smptest.c).

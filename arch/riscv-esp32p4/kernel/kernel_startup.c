@@ -155,6 +155,10 @@ static int krnP4PublishPSRAM(IPTR first_free)
 {
     IPTR end = P4_PSRAM_WINDOW_BASE + __esp32p4_psram_size;
 
+    /* The two scanout surfaces at the top stay out of every pool */
+    if (__p4_display_up && end > P4_FB_BASE)
+        end = P4_FB_BASE;
+
     if (first_free > ~(IPTR)0 - 15)
         return 0;
     first_free = (first_free + 15) & ~(IPTR)15;
@@ -194,6 +198,9 @@ static int krnP4LoadBSPPackage(unsigned long part_off,
     unsigned char *copy = (unsigned char *)P4_PSRAM_WINDOW_BASE;
     IPTR psram_end = P4_PSRAM_WINDOW_BASE + __esp32p4_psram_size;
     IPTR pkg_size, memlow, lo = 0, hi = 0, used = 0;
+
+    if (__p4_display_up && psram_end > P4_FB_BASE)
+        psram_end = P4_FB_BASE;
     IPTR i;
     int modules;
 
@@ -442,6 +449,9 @@ void kernel_cstart(unsigned long hartid, void *fdt)
 
         __esp32p4_psram_size = psram.size;
     }
+
+    /* Before any PSRAM is handed out: the surfaces sit at its top */
+    krnP4DisplayUp();
 
     /*
      * Parse the partition table. A BSP package partition is validated,

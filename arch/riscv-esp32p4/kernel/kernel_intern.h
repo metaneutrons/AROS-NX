@@ -256,6 +256,28 @@ void krnP4ScanoutPhaseCalibration(void);
 void krnP4ScanoutTestCard(void);
 void krnP4ScanoutCross(void);
 void krnP4ScanoutGrid(void);
+void krnP4ScanoutB6Frames(void);
+struct KrnFrameBufferOps;
+struct KrnFrameBufferOps *krnP4FrameBufferOps(void);
+void krnP4ScanoutC1Clear(void);
+
+/* The display, brought up before Exec and left scanning out (kernel_display.c) */
+int krnP4DisplayUp(void);
+
+/* Panel power results; the codes of the I2C driver a board with a panel
+   expander uses, so a board without one reports in the same terms */
+#ifndef P4_I2C_OK
+#define P4_I2C_OK           0
+#define P4_I2C_NACK         (-1)
+#define P4_I2C_TIMEOUT      (-2)
+#define P4_I2C_ARBLOST      (-3)
+#define P4_I2C_STUCK        (-4)
+#define P4_I2C_BUSY         (-5)
+#define P4_I2C_TOOLONG      (-6)
+#define P4_I2C_NOTREADY     (-7)
+#define P4_I2C_MISMATCH     (-8)
+#endif
+extern int __p4_display_up;
 void krnP4ScanoutThreeLines(void);
 void krnP4ScanoutHalves(void);
 void krnP4ScanoutQuiesce(void);

@@ -985,7 +985,7 @@
 /* B5 owns one immutable DMA surface.  B6's handoff gate owns two complete
  * surfaces so the ISR can select the next source only at DMA frame-done;
  * neither surface is ever part of Exec's allocatable PSRAM. */
-#define P4_FB_BUFFER_COUNT      1UL
+#define P4_FB_BUFFER_COUNT      2UL
 #define P4_FB_RESERVE_BYTES     (P4_FB_BYTES * P4_FB_BUFFER_COUNT)
 
 /*
@@ -998,6 +998,7 @@
  */
 #define P4_FB_BASE              (P4_PSRAM_WINDOW_BASE + 0x02000000UL \
                                  - P4_FB_RESERVE_BYTES)
+#define P4_FB_BACK_BASE         (P4_FB_BASE + P4_FB_BYTES)
 #define   P4_DSI_BRG_UNDERRUN   (1UL << 0)
 #define P4_DSI_BRG_DMA_FLOW_CTL 0x088
 #define   P4_DSI_BRG_FLOW_BRIDGE (1UL << 0)

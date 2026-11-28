@@ -27,6 +27,21 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
     case KATTR_CacheOps:
         return (intptr_t)&__p4_cache_ops;
 
+    case KATTR_FrameBuffer:
+        return __p4_display_up ? (intptr_t)P4_FB_BASE : -1;
+    case KATTR_FrameBufferWidth:
+        return (intptr_t)P4_PANEL_H_RES;
+    case KATTR_FrameBufferHeight:
+        return (intptr_t)P4_TX_V_RES;
+    case KATTR_FrameBufferDepth:
+        return 16;
+    case KATTR_FrameBufferPitch:
+        return (intptr_t)(P4_PANEL_H_RES * P4_FB_BYTES_PER_PIXEL);
+    case KATTR_FrameBufferOps:
+        return __p4_display_up ? (intptr_t)krnP4FrameBufferOps() : -1;
+    case KATTR_BacklightOps:
+        return __p4_display_up ? (intptr_t)krnP4BacklightOps() : -1;
+
     case KATTR_ClockSource:
         return KernelBase->kb_ClockSource
              ? (intptr_t)KernelBase->kb_ClockSource : -1;
