@@ -436,15 +436,17 @@ static void panel_backlight_pwm(unsigned int percent)
  * 0's duty; the timer, clock and pin routing set up by panel_backlight_pwm()
  * stay as they are. Before the panel is lit the level is only stored.
  */
-static ULONG panel_bl_get(VOID)
+static ULONG panel_bl_get(struct KrnBacklightOps *ops)
 {
+    (void)ops;
     return panel_bl_level;
 }
 
-static BOOL panel_bl_set(ULONG level)
+static BOOL panel_bl_set(struct KrnBacklightOps *ops, ULONG level)
 {
     unsigned long duty;
 
+    (void)ops;
     if (level > 100)
         level = 100;
     panel_bl_level = level;

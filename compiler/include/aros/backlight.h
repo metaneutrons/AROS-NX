@@ -2,12 +2,20 @@
 #define AROS_BACKLIGHT_H
 
 /*
- * Optional platform contract behind KATTR_BacklightOps.
- *
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    Desc: Optional platform backlight contract behind KATTR_BacklightOps
+    Lang: english
+*/
+
+/*
  * The platform owns the panel's backlight driver (PWM, enable lines, power
  * sequencing). A preferences editor or commodity reads and sets the level
- * through this table without linking against private kernel symbols and
- * without depending on the graphics driver.
+ * through this table, without private kernel symbols and without going
+ * through the graphics driver.
+ *
+ * Every call takes the table it was found in as its first argument, so a
+ * platform with more than one panel can tell them apart.
  */
 
 #include <exec/types.h>
@@ -16,18 +24,20 @@
 
 struct KrnBacklightOps
 {
-    ULONG version;
+    ULONG version;          /* KRN_BACKLIGHT_OPS_VERSION */
     ULONG levels;           /* valid levels are 0 .. levels - 1 */
     ULONG default_level;    /* the board's build-time level */
 
-    /* The level last set (or the default), whether or not the panel is lit
-       yet. Callable from any context. */
-    ULONG (*get_level)(VOID);
+    /* The level last set, or the default, whether or not the panel is lit
+       yet. Any context. */
+    ULONG (*get_level)(struct KrnBacklightOps *ops);
 
-    /* Task context. Clamps to levels - 1. Before the display is up the
-       level is stored and applied when the backlight comes on. Level 0 is
-       dark; whether to allow it is the caller's decision. */
-    BOOL (*set_level)(ULONG level);
+    /*
+     * Task context. Clamps to levels - 1. Before the display is up the
+     * level is stored and applied when the backlight comes on. Level 0 is
+     * dark; whether to allow it is the caller's decision.
+     */
+    BOOL (*set_level)(struct KrnBacklightOps *ops, ULONG level);
 };
 
 #endif /* AROS_BACKLIGHT_H */

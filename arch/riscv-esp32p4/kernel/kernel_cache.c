@@ -292,13 +292,17 @@ P4_SRAMCODE void krnP4CacheOn(unsigned long token)
  * the ROM themselves, so that their maintenance and the kernel's go
  * through the same lock.
  */
-static void cache_ops_writeback(APTR address, ULONG length)
+static void cache_ops_writeback(struct KrnCacheOps *ops, APTR address,
+                                IPTR length)
 {
+    (void)ops;
     krnP4CacheWritebackData(address, length);
 }
 
-static void cache_ops_invalidate(APTR address, ULONG length)
+static void cache_ops_invalidate(struct KrnCacheOps *ops, APTR address,
+                                 IPTR length)
 {
+    (void)ops;
     krnP4CacheInvalidateData(address, length);
 }
 

@@ -956,9 +956,11 @@ static int c1_wait_no_pending(unsigned long expected_active)
     return 0;
 }
 
-static BOOL c1_update_rect(CONST_APTR logical_ptr, ULONG logical_pitch,
+static BOOL c1_update_rect(struct KrnFrameBufferOps *ops,
+                           CONST_APTR logical_ptr, IPTR logical_pitch,
                            LONG x, LONG y, LONG width, LONG height)
 {
+    (void)ops;
     const unsigned char *logical = (const unsigned char *)logical_ptr;
     unsigned long active, target;
 
@@ -1014,8 +1016,9 @@ static BOOL c1_update_rect(CONST_APTR logical_ptr, ULONG logical_pitch,
     return TRUE;
 }
 
-static BOOL c1_clear(ULONG pixel)
+static BOOL c1_clear(struct KrnFrameBufferOps *ops, ULONG pixel)
 {
+    (void)ops;
     unsigned long active, target, y;
 
     if (!c1_wait_no_pending(0))
@@ -1039,13 +1042,16 @@ static BOOL c1_clear(ULONG pixel)
     return TRUE;
 }
 
-static BOOL c1_flush(VOID)
+static BOOL c1_flush(struct KrnFrameBufferOps *ops)
 {
+    (void)ops;
     return c1_wait_no_pending(0) ? TRUE : FALSE;
 }
 
-static VOID c1_get_stats(struct KrnFrameBufferStats *stats)
+static VOID c1_get_stats(struct KrnFrameBufferOps *ops,
+                         struct KrnFrameBufferStats *stats)
 {
+    (void)ops;
     if (!stats)
         return;
     stats->frames = scanout_dma_frames;
