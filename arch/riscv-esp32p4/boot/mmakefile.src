@@ -9,18 +9,21 @@
 #   comes from here.
 #
 #   It carries the graphics stack up to Intuition on the panel the kernel
-#   brings up (fbgfx). No storage driver yet, so there is no boot volume
-#   and DOS is not part of it.
+#   brings up (fbgfx), the SD card (read-only for now) and DOS, which boots
+#   from a card that carries an AROS system.
 #
 
 include $(SRCDIR)/config/aros.cfg
 include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
 
-PKG_LIBS      := aros utility oop graphics layers keymap intuition
+PKG_LIBS      := aros utility oop graphics layers keymap intuition \
+                 partition dos gadtools
 PKG_LIBS_ARCH := expansion
 PKG_HIDDS     := hiddclass gfx inputclass keyboard mouse fbgfx
-PKG_DEVS      := input keyboard gameport sdcard
-PKG_RES       := esp32p4sdmmc
+PKG_DEVS      := input keyboard gameport sdcard console
+PKG_RES       := esp32p4sdmmc bootloader FileSystem lddemon shell \
+                 shellcommands dosboot misc
+PKG_HANDLERS  := fat econsole con ram
 
 # P4_C2_SCREEN=1: a test resident that opens an Intuition screen with two
 # overlapping windows on the panel, to see the graphics stack draw
@@ -47,13 +50,29 @@ endif
 #MM     kernel-gameport \
 #MM     kernel-esp32p4sdmmc \
 #MM     kernel-sdcard \
+#MM     kernel-partition \
+#MM     kernel-dos \
+#MM     kernel-bootloader \
+#MM     kernel-filesystem \
+#MM     kernel-lddemon \
+#MM     kernel-shell \
+#MM     kernel-shellcommands \
+#MM     kernel-fs-fat \
+#MM     kernel-econsole \
+#MM     kernel-dosboot \
+#MM     kernel-misc \
+#MM     kernel-console \
+#MM     workbench-libs-gadtools \
+#MM     kernel-fs-con \
+#MM     kernel-fs-ram \
 #MM     kernel-c2screen-esp32p4-riscv \
 #MM     kernel-expansion
 
 %make_package mmake=kernel-package-esp32p4-riscv \
     file=$(AROSARCHDIR)/aros-bsp.pkg \
     libs="$(PKG_LIBS)" arch_libs="$(PKG_LIBS_ARCH)" \
-    res="$(PKG_RES)" devs="$(PKG_DEVS)" hidds="$(PKG_HIDDS)"
+    res="$(PKG_RES)" devs="$(PKG_DEVS)" hidds="$(PKG_HIDDS)" \
+    handlers="$(PKG_HANDLERS)"
 
 USER_LDFLAGS := -static
 
