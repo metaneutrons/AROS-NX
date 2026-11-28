@@ -51,9 +51,21 @@ extern const fenv_t	__fe_dfl_env;
 #endif
 #endif
 
+/*
+ * fenv_t and fexcept_t are 64 bits wide, but a CSR operand is one
+ * register. Go through an unsigned long so that RV32 reads and writes
+ * fcsr with a single register and the upper word of the result is zero.
+ */
 #ifndef __riscv_float_abi_soft
-#define	__rfs(__fcsr)	__asm __volatile("csrr %0, fcsr" : "=r" (__fcsr))
-#define	__wfs(__fcsr)	__asm __volatile("csrw fcsr, %0" :: "r" (__fcsr))
+#define	__rfs(__fcsr)	do {						\
+	unsigned long __r;						\
+	__asm __volatile("csrr %0, fcsr" : "=r" (__r));		\
+	(__fcsr) = __r;							\
+} while (0)
+#define	__wfs(__fcsr)	do {						\
+	unsigned long __r = (unsigned long)(__fcsr);			\
+	__asm __volatile("csrw fcsr, %0" :: "r" (__r));		\
+} while (0)
 #endif
 
 #ifdef __riscv_float_abi_soft
@@ -142,7 +154,7 @@ fesetexceptflag(const fexcept_t *__flagp, int __excepts)
 
 	__fcsr = *__flagp;
 	__asm __volatile("csrc fflags, %0" :: "r"(__excepts));
-	__asm __volatile("csrs fflags, %0" :: "r"(__fcsr & __excepts));
+	__asm __volatile("csrs fflags, %0" :: "r"((unsigned long)(__fcsr & __excepts)));
 
 	return (0);
 }
