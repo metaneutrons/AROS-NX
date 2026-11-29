@@ -1,0 +1,69 @@
+#
+#   The base volume in flash: a small bootable system for the board.
+#
+#   Host-side only: nothing here runs on the board. The image is the FAT16
+#   volume that flashdisk.device serves from the flash after the package
+#   (P4_BOARD_FLASHDISK_OFFSET, P4_BOARD_FLASHDISK_SIZE_BYTES). It carries
+#   AROS.boot, a minimal S:Startup-Sequence, the everyday C: commands and the C
+#   runtime libraries they need, all from this build, so the system the
+#   board boots matches its kernel. It is not part of any default build;
+#   ask for it by name and write it with the command it prints.
+#
+#   The fields a formatter would otherwise take from the clock are fixed, so
+#   the same build gives the same image.
+#
+
+include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
+
+IMAGEDIR      := $(AROSDIR)/boot/esp32p4
+BASESTAGE     := $(GENDIR)/$(CURDIR)/basestage
+BASEVOLUME    := $(IMAGEDIR)/aros-basevolume.img
+MKFAT32       := $(SRCDIR)/$(CURDIR)/mkfat32.py
+
+BASE_SERIAL    ?= 0xa5051d20
+BASE_TIMESTAMP ?= 2026-01-01
+BASE_LABEL     ?= AROSP4BASE
+
+# The everyday commands; all of C: does not fit the 4 MB volume
+BASE_C := Assign Avail Copy Date Delete Dir Info List MakeDir Mount \
+          Protect Rename Search Status Type Version Wait Which Join Sort \
+          Ask Reboot Execute LoadResource Resident Relabel SetDate Touch \
+          Filenote Lock DiskChange AddBuffers Break
+
+# The C runtime the C: commands open at run time
+BASE_LIBS := stdc.library stdcio.library posixc.library
+
+#MM kernel-basevolume-esp32p4-riscv : workbench-c compiler-stdc compiler-stdcio \
+#MM     compiler-posixc
+kernel-basevolume-esp32p4-riscv :
+	@$(RM) -r $(BASESTAGE)
+	@$(MKDIR) -p $(BASESTAGE)/C $(BASESTAGE)/S $(BASESTAGE)/Libs $(IMAGEDIR)
+	@for f in $(BASE_C) ; do \
+	    $(CP) $(AROSDIR)/C/$$f $(BASESTAGE)/C/$$f || exit 1 ; \
+	done
+	@for f in $(BASE_LIBS) ; do \
+	    $(CP) $(AROSDIR)/Libs/$$f $(BASESTAGE)/Libs/$$f || exit 1 ; \
+	done
+	@# Debug information alone would not fit the volume; the symbols the
+	@# loader relocates against stay
+	@for f in $(BASESTAGE)/C/* $(BASESTAGE)/Libs/* ; do \
+	    $(TARGET_STRIP) --strip-debug $$f || exit 1 ; \
+	done
+	@$(CP) $(SRCDIR)/$(CURDIR)/content/S/Startup-Sequence \
+	    $(BASESTAGE)/S/Startup-Sequence
+	@# The marker __dos_IsBootable() searches for, from the build's own
+	@# CPU name so it cannot drift from the target
+	@$(ECHO) "AROS boot signature" > $(BASESTAGE)/AROS.boot
+	@$(ECHO) "cpu $(AROS_TARGET_CPU)" >> $(BASESTAGE)/AROS.boot
+	@$(ECHO) "arch $(AROS_TARGET_ARCH)" >> $(BASESTAGE)/AROS.boot
+	@$(ECHO) "Creating   $(BASEVOLUME)"
+	@$(PYTHON) $(MKFAT32) --content $(BASESTAGE) --out $(BASEVOLUME) \
+	    --size-bytes $(P4_BOARD_FLASHDISK_SIZE_BYTES) \
+	    --part-start 1 --fat-bits 16 \
+	    --serial $(BASE_SERIAL) --timestamp $(BASE_TIMESTAMP) \
+	    --label $(BASE_LABEL)
+	@$(ECHO) "Write it with: esptool --chip esp32p4 --port <port> \
+write-flash $(P4_BOARD_FLASHDISK_OFFSET) $(BASEVOLUME)"
+
+%common
