@@ -120,6 +120,21 @@ static struct TagItem *krnPrepareBootTags(void)
     tag->ti_Tag  = KRN_DebugInfo;
     tag->ti_Data = (IPTR)__ks_debuginfo;
     tag++;
+    /*
+     * The devices drivers shared with device-tree machines look for,
+     * described by the kernel itself (kernel_fdt.c): nothing before it
+     * hands this SoC a tree.
+     */
+    {
+        void *fdt = krnP4BuildFDT();
+
+        if (fdt)
+        {
+            tag->ti_Tag  = KRN_FlattenedDeviceTree;
+            tag->ti_Data = (IPTR)fdt;
+            tag++;
+        }
+    }
     tag->ti_Tag  = TAG_DONE;
     tag->ti_Data = 0;
 

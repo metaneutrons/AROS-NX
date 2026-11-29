@@ -268,6 +268,9 @@ int krnP4DisplayUp(void);
 int  krnP4EthernetUp(void);
 void krnP4EthernetSpeed(int mbps);
 
+/* The boot tags' device tree (kernel_fdt.c) */
+void *krnP4BuildFDT(void);
+
 /* Panel power results; the codes of the I2C driver a board with a panel
    expander uses, so a board without one reports in the same terms */
 #ifndef P4_I2C_OK

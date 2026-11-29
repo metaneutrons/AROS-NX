@@ -47,6 +47,7 @@ CFILES := \
         kernel_display \
         kernel_elf \
         kernel_ethernet \
+        kernel_fdt \
         kernel_flash \
         kernel_native \
         kernel_quiesce \
@@ -56,6 +57,7 @@ CFILES := \
         kernel_timer \
         kernel_wdt \
         kernel_wdtcanary \
+        mapglobal \
         maygetchar \
         panel_power \
         $(P4_BOARD_PANEL_TABLE) \
