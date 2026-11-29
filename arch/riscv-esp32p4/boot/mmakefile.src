@@ -25,6 +25,15 @@ PKG_RES       := esp32p4sdmmc bootloader FileSystem lddemon shell \
                  shellcommands dosboot misc
 PKG_HANDLERS  := fat econsole con ram
 
+# The touch stack: the I2C bus classes and the ESP32-P4 bus driver, the
+# generic touchscreen driver, the board's controller driver, and
+# esp32p4board.resource, which creates them from the board profile
+PKG_HIDDS     += bus i2c i2c-esp32p4 touchscreen $(P4_BOARD_TOUCH_MODULE)
+PKG_RES       += esp32p4board
+
+# The system CSPRNG; mbedTLS (and so sshd) seeds its random generator from it
+PKG_RES       += entropy
+
 # P4_C2_SCREEN=1: a test resident that opens an Intuition screen with two
 # overlapping windows on the panel, to see the graphics stack draw
 ifdef P4_C2_SCREEN
@@ -45,6 +54,13 @@ endif
 #MM     kernel-hidd-kbd \
 #MM     kernel-hidd-mouse \
 #MM     hidd-esp32p4-fbgfx \
+#MM     kernel-hidd-bus \
+#MM     hidd-i2c \
+#MM     kernel-hidd-i2c-esp32p4 \
+#MM     kernel-hidd-touchscreen \
+#MM     hidd-gt911 \
+#MM     kernel-esp32p4board \
+#MM     kernel-entropy \
 #MM     kernel-input \
 #MM     kernel-keyboard \
 #MM     kernel-gameport \
