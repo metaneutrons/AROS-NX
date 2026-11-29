@@ -58,8 +58,9 @@ static LONG taskres_Init(struct TaskResBase *TaskResBase)
     NEWLIST(&TaskResBase->trb_NotifyHooks);
     InitSemaphore(&TaskResBase->trb_NotifySem);
     NEWLIST(&TaskResBase->trb_LockedLists);
-
-    SysBase->lb_TaskResBase = (struct Library *)TaskResBase;
+#if defined(__AROSEXEC_SMP__)
+    EXEC_SPINLOCK_INIT(&TaskResBase->TaskListSpinLock);
+#endif
 
     InitSemaphore(&TaskResBase->trb_Sem);
 
@@ -73,6 +74,9 @@ static LONG taskres_Init(struct TaskResBase *TaskResBase)
     }
     freeTaskStorageSlot->FreeSlot = __TS_FIRSTSLOT + 1;
     AddHead((struct List *)&TaskResBase->trb_TaskStorageSlots, (struct Node *)freeTaskStorageSlot);
+
+    /* Publish the base only once nothing above can fail any more */
+    SysBase->lb_TaskResBase = (struct Library *)TaskResBase;
 
     TaskResBase->trb_RemTask = SetFunction((struct Library *)SysBase, -48*LIB_VECTSIZE, AROS_SLIB_ENTRY(RemTask, Task, 48));
     TaskResBase->trb_NewAddTask = SetFunction((struct Library *)SysBase, -176*LIB_VECTSIZE, AROS_SLIB_ENTRY(NewAddTask, Task, 176));
@@ -231,6 +235,9 @@ static LONG taskres_Exit(struct TaskResBase *TaskResBase)
     if (TaskResBase->trb_RemTask)
         SetFunction((struct Library *)SysBase, -48*LIB_VECTSIZE, TaskResBase->trb_RemTask);
 #endif /* TASKRES_ENABLE */
+
+    if (SysBase->lb_TaskResBase == (struct Library *)TaskResBase)
+        SysBase->lb_TaskResBase = NULL;
 
     CloseLibrary(TaskResBase->trb_UtilityBase);
 
