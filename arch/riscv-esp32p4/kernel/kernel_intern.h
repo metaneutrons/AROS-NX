@@ -264,6 +264,10 @@ void krnP4ScanoutC1Clear(void);
 /* The display, brought up before Exec and left scanning out (kernel_display.c) */
 int krnP4DisplayUp(void);
 
+/* The Ethernet MAC's clocks, pins, PHY reset and interrupt line (kernel_ethernet.c) */
+int  krnP4EthernetUp(void);
+void krnP4EthernetSpeed(int mbps);
+
 /* Panel power results; the codes of the I2C driver a board with a panel
    expander uses, so a board without one reports in the same terms */
 #ifndef P4_I2C_OK

@@ -453,6 +453,9 @@ void kernel_cstart(unsigned long hartid, void *fdt)
     /* Before any PSRAM is handed out: the surfaces sit at its top */
     krnP4DisplayUp();
 
+    /* The MAC's surroundings, so its driver finds it ready */
+    krnP4EthernetUp();
+
     /*
      * Parse the partition table. A BSP package partition is validated,
      * copied and relocated into the low end of PSRAM before exec is allowed

@@ -46,6 +46,7 @@ CFILES := \
         kernel_debug \
         kernel_display \
         kernel_elf \
+        kernel_ethernet \
         kernel_flash \
         kernel_native \
         kernel_quiesce \

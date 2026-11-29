@@ -148,6 +148,31 @@
 #define P4_BOARD_WIFI_RESET_GPIO        54
 #define P4_BOARD_WIFI_RESET_ACTIVE_LEVEL 0
 
+/*
+ * Ethernet: IP101GRI PHY on RMII, at MDIO address 1. The vendor's ESP-IDF
+ * Ethernet demo (sdkconfig) names MDC 31, MDIO 52, PHY reset 51 and
+ * address 1, and takes ESP-IDF's ESP32-P4 defaults for the rest: the 50 MHz
+ * reference comes in on GPIO50, and the data pins are TX_EN 49, TXD0 34,
+ * TXD1 35, CRS_DV 28, RXD0 29, RXD1 30, all on IO MUX function 3. JTAG on
+ * 2026-11-29 confirmed the PHY's ID (0x0243/0x0C54) at address 1 and a
+ * clock on GPIO50.
+ *
+ * TXD1 shares GPIO35 with the BOOT button. The ROM samples it only at
+ * reset; holding BOOT while the link is up disturbs transmission.
+ */
+#define P4_BOARD_ETH_RMII               1
+#define P4_BOARD_ETH_PHY_ADDR           1
+#define P4_BOARD_ETH_MDC_GPIO           31
+#define P4_BOARD_ETH_MDIO_GPIO          52
+#define P4_BOARD_ETH_PHY_RESET_GPIO     51
+#define P4_BOARD_ETH_REFCLK_GPIO        50
+#define P4_BOARD_ETH_TX_EN_GPIO         49
+#define P4_BOARD_ETH_TXD0_GPIO          34
+#define P4_BOARD_ETH_TXD1_GPIO          35
+#define P4_BOARD_ETH_CRS_DV_GPIO        28
+#define P4_BOARD_ETH_RXD0_GPIO          29
+#define P4_BOARD_ETH_RXD1_GPIO          30
+
 /* Legacy layout: last four MiB of arosbsp, at physical offset 0xc00000. */
 #define P4_BOARD_FLASHDISK_PART_OFFSET 0x003E0000UL
 #define P4_BOARD_FLASHDISK_SIZE        0x00400000UL

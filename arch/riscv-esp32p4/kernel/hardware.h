@@ -1535,4 +1535,72 @@ P4_ALWAYS_INLINE unsigned long p4_r32(unsigned long a)
 #define  P4_PMU_LDO_3V3         (1U << 14)
 #define  P4_PMU_LDO_EN_VDET     (1U << 26)
 
+/*
+ * The Ethernet MAC: a DesignWare GMAC 3.7 (its VERSION register reads
+ * 0x1137) with RMII to an external PHY. Addresses and bits from ESP-IDF
+ * 6.0.1's soc and hal headers for this chip (hw_ver1), cross-checked over
+ * JTAG on the JC1060P470C on 2026-11-29: the MAC answers at its base and
+ * MDIO reaches the board's IP101.
+ *
+ * The MAC's own registers are the driver's business. What is here is the
+ * part of the SoC around it: the bus clock, the reset, the RMII clock
+ * routing and the interface select. The platform does all of that before
+ * the driver runs, so the driver needs nothing but the register base.
+ */
+#define P4_EMAC_MAC_BASE        (P4_HPPERIPH0_BASE + 0x98000)
+#define P4_EMAC_DMA_BASE        (P4_HPPERIPH0_BASE + 0x99000)
+#define P4_EMAC_SIZE            0x2000
+#define P4_EMAC_VERSION         0x0020      /* from the MAC base */
+#define P4_SOURCE_EMAC          92          /* interrupt matrix: ETH_MAC */
+#define P4_EMAC_LINE            23          /* CLIC line it is routed to */
+
+/* Bus clock: SOC_CLK_CTRL1, next to the DSI's */
+#define   P4_EMAC_SYS_CLK_EN    (1UL << 13)
+
+/* RMII and MII clock routing */
+#define P4_CLKRST_PERI_CLK_CTRL00 (P4_HP_SYS_CLKRST_BASE + 0x30)
+#define   P4_PAD_EMAC_REF_CLK_EN    (1UL << 24)
+#define   P4_EMAC_RMII_CLK_SRC_S    25          /* 0 = pad txrx clock */
+#define   P4_EMAC_RMII_CLK_SRC_M    (3UL << P4_EMAC_RMII_CLK_SRC_S)
+#define   P4_EMAC_RMII_CLK_EN       (1UL << 27)
+#define   P4_EMAC_RX_CLK_SRC        (1UL << 28) /* clear = pad txrx clock */
+#define   P4_EMAC_RX_CLK_EN         (1UL << 29)
+#define P4_CLKRST_PERI_CLK_CTRL01 (P4_HP_SYS_CLKRST_BASE + 0x34)
+#define   P4_EMAC_RX_CLK_DIV_S      0
+#define   P4_EMAC_RX_CLK_DIV_M      (0xFFUL << P4_EMAC_RX_CLK_DIV_S)
+#define   P4_EMAC_TX_CLK_SRC        (1UL << 8)  /* clear = pad txrx clock */
+#define   P4_EMAC_TX_CLK_EN         (1UL << 9)
+#define   P4_EMAC_TX_CLK_DIV_S      10
+#define   P4_EMAC_TX_CLK_DIV_M      (0xFFUL << P4_EMAC_TX_CLK_DIV_S)
+/*
+ * RX and TX clocks are the 50 MHz reference divided by n + 1: 1 gives the
+ * 25 MHz of 100 Mbit/s, 19 the 2.5 MHz of 10 Mbit/s.
+ */
+#define   P4_EMAC_RMII_DIV_100M     1
+#define   P4_EMAC_RMII_DIV_10M      19
+
+/* Pad clock gates, in the register that also selects the HP root */
+#define   P4_HP_PAD_EMAC_TX_CLK_EN   (1UL << 13)
+#define   P4_HP_PAD_EMAC_RX_CLK_EN   (1UL << 14)
+#define   P4_HP_PAD_EMAC_TXRX_CLK_EN (1UL << 15)
+
+/* Reset, in the register the SD host's reset is in */
+#define   P4_LP_EMAC_RST_EN     (1U << 30)
+
+/* Interface select: 0 MII, 4 RMII */
+#define P4_HPSYS_BASE           (P4_HPPERIPH1_BASE + 0x25000)
+#define P4_HPSYS_GMAC_CTRL0     (P4_HPSYS_BASE + 0x14C)
+#define   P4_GMAC_PHY_INTF_SEL_S 2
+#define   P4_GMAC_PHY_INTF_SEL_M (7UL << P4_GMAC_PHY_INTF_SEL_S)
+#define   P4_GMAC_PHY_INTF_RMII  4
+
+/* IO MUX function 3 is the EMAC on every RMII pin this chip offers */
+#define  P4_IOMUX_FUNC_EMAC     3
+
+/* GPIO matrix signals of the management interface */
+#define P4_SIG_MII_MDI_IN       107
+#define P4_SIG_MII_MDC_OUT      108
+#define P4_SIG_MII_MDO_OUT      109
+#define  P4_GPIO_IN_SEL_EN      (1UL << 7)  /* route the signal from a pin */
+
 #endif /* ESP32P4_HARDWARE_H */

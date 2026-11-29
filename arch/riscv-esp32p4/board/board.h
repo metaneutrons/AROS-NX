@@ -21,6 +21,9 @@
 #ifndef P4_BOARD_PANEL_EXPANDER
 #define P4_BOARD_PANEL_EXPANDER         0
 #endif
+#ifndef P4_BOARD_ETH_RMII
+#define P4_BOARD_ETH_RMII               0
+#endif
 #ifndef P4_BOARD_WIFI_SDIO
 #define P4_BOARD_WIFI_SDIO              0
 #endif
