@@ -88,8 +88,8 @@ class FatImage:
         self.label = label
         self.fat_bits = fat_bits
 
-        if fat_bits not in (16, 32):
-            raise SystemExit("fat_bits must be 16 or 32")
+        if fat_bits not in (12, 16, 32):
+            raise SystemExit("fat_bits must be 12, 16 or 32")
 
         self.part_sectors = total_sectors - part_start
         self.num_fats = 2
@@ -103,7 +103,7 @@ class FatImage:
             self.entry_bytes = 4
             self.eoc = 0x0FFFFFFF
             self.media_fat0 = 0x0FFFFFF8
-        else:
+        elif fat_bits == 16:
             # FAT16 has no FSInfo and no backup boot sector, so one reserved
             # sector is the boot sector itself.  512 root entries is the
             # conventional choice and fills exactly 32 sectors.
@@ -112,6 +112,16 @@ class FatImage:
             self.entry_bytes = 2
             self.eoc = 0xFFFF
             self.media_fat0 = 0xFFF8
+        else:
+            # FAT12, for a volume too small for FAT16's 4085 clusters: laid
+            # out like FAT16 (fixed root directory, one reserved sector),
+            # with entries packed one and a half bytes each.  128 root
+            # entries are 8 sectors, plenty for a settings volume.
+            self.reserved = 1
+            self.root_entries = 128
+            self.entry_bytes = 1.5
+            self.eoc = 0xFFF
+            self.media_fat0 = 0xFF8
 
         self.root_sectors = (self.root_entries * 32 + SECTOR - 1) // SECTOR
 
@@ -122,8 +132,8 @@ class FatImage:
             data_sectors = self.part_sectors - self.reserved \
                 - self.root_sectors - self.num_fats * fat_sectors
             clusters = data_sectors // self.spc
-            needed = (((clusters + 2) * self.entry_bytes + SECTOR - 1)
-                      // SECTOR)
+            needed = int((int((clusters + 2) * self.entry_bytes + 0.5)
+                          + SECTOR - 1) // SECTOR)
             if needed <= fat_sectors:
                 break
             fat_sectors = needed
@@ -142,6 +152,10 @@ class FatImage:
                 "larger --size-mb/--size-bytes or a smaller "
                 "--cluster-sectors."
                 % self.clusters)
+        if fat_bits == 12 and self.clusters >= 4085:
+            raise SystemExit(
+                "%d clusters: FAT12 allows at most 4084.  Use FAT16 or a "
+                "smaller volume." % self.clusters)
         if fat_bits == 16 and not (4085 <= self.clusters <= 65524):
             raise SystemExit(
                 "%d clusters: FAT16 requires 4085 to 65524.  Adjust "
@@ -326,11 +340,11 @@ class FatImage:
             entries, self_cl, parent_cl, is_root = pending.pop(0)
             raw = self.build_dir(entries, self_cl, parent_cl, is_root)
 
-            if is_root and self.fat_bits == 16:
+            if is_root and self.fat_bits != 32:
                 limit = self.root_entries * 32
                 if len(raw) > limit:
                     raise SystemExit(
-                        "root directory needs %d bytes but FAT16 reserves "
+                        "root directory needs %d bytes but FAT12/16 reserves "
                         "%d: raise the root entry count" % (len(raw), limit))
                 self.root_raw = raw.ljust(limit, b"\0")
             else:
@@ -359,6 +373,8 @@ class FatImage:
         rom/partition/partition_types.c is the table that decides: 0x0b gives
         FAT\\2 and 0x0e gives FAT\\1, which are the two the FAT handler
         registers for FAT32 and FAT16."""
+        if self.fat_bits == 12:
+            return 0x01
         return 0x0B if self.fat_bits == 32 else 0x0E
 
     def mbr(self):
@@ -404,7 +420,7 @@ class FatImage:
             fstype = b"FAT32   "
         else:
             ebr = 36
-            fstype = b"FAT16   "
+            fstype = b"FAT12   " if self.fat_bits == 12 else b"FAT16   "
 
         b[ebr] = 0x80                          # BS_DrvNum
         b[ebr + 2] = 0x29                      # BS_BootSig
@@ -442,13 +458,25 @@ class FatImage:
             put(p + 7, self.fsinfo())
 
         fat = bytearray(self.fat_sectors * SECTOR)
-        fmt = "<I" if self.entry_bytes == 4 else "<H"
-        for i, v in enumerate(self.fat):
-            struct.pack_into(fmt, fat, i * self.entry_bytes, v)
+        if self.fat_bits == 12:
+            # Two entries share three bytes: the even one takes the low 12
+            # bits, the odd one the high 12.
+            for i, v in enumerate(self.fat):
+                o = i * 3 // 2
+                if i & 1:
+                    fat[o] = (fat[o] & 0x0F) | ((v << 4) & 0xF0)
+                    fat[o + 1] = (v >> 4) & 0xFF
+                else:
+                    fat[o] = v & 0xFF
+                    fat[o + 1] = (fat[o + 1] & 0xF0) | ((v >> 8) & 0x0F)
+        else:
+            fmt = "<I" if self.entry_bytes == 4 else "<H"
+            for i, v in enumerate(self.fat):
+                struct.pack_into(fmt, fat, i * self.entry_bytes, v)
         for n in range(self.num_fats):
             put(p + self.reserved + n * self.fat_sectors, bytes(fat))
 
-        if self.fat_bits == 16:
+        if self.fat_bits != 32:
             put(p + self.reserved + self.num_fats * self.fat_sectors,
                 self.root_raw)
 
@@ -496,7 +524,7 @@ def main():
     ap.add_argument("--timestamp", default="2026-01-01",
                     help="date stamped on every entry, for reproducibility")
     ap.add_argument("--label", default="AROSP4TEST")
-    ap.add_argument("--fat-bits", type=int, choices=(16, 32), default=32,
+    ap.add_argument("--fat-bits", type=int, choices=(12, 16, 32), default=32,
                     help="FAT32 by default; 16 for volumes too small for it, "
                          "such as anything that has to fit in the flash")
     args = ap.parse_args()

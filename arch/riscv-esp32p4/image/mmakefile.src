@@ -25,6 +25,14 @@ BASE_SERIAL    ?= 0xa5051d20
 BASE_TIMESTAMP ?= 2026-01-01
 BASE_LABEL     ?= AROSP4BASE
 
+# The ENVARC: volume for the writable arosenv partition, on boards that
+# have one. Its first contents are what the base volume carries in
+# Prefs/Env-Archive; after that the board keeps its own.
+ENVSTAGE       := $(GENDIR)/$(CURDIR)/envstage
+ENVVOLUME      := $(IMAGEDIR)/aros-envvolume.img
+ENV_SERIAL     ?= 0xa5051d21
+ENV_LABEL      ?= AROSP4ENV
+
 # The SSH host key, made on the build host once and reused
 SSH_HOST_KEY   := $(GENDIR)/$(CURDIR)/ssh_host_key
 
@@ -194,5 +202,17 @@ kernel-basevolume-esp32p4-riscv :
 	    --label $(BASE_LABEL)
 	@$(ECHO) "Write it with: esptool --chip esp32p4 --port <port> \
 write-flash $(P4_BOARD_FLASHDISK_OFFSET) $(BASEVOLUME)"
+	@if [ -n "$(P4_BOARD_FLASHENV_SIZE_BYTES)" ] ; then \
+	    $(RM) -r $(ENVSTAGE) && $(MKDIR) -p $(ENVSTAGE) && \
+	    $(CP) -r $(BASESTAGE)/Prefs/Env-Archive/. $(ENVSTAGE)/ && \
+	    $(ECHO) "Creating   $(ENVVOLUME)" && \
+	    $(PYTHON) $(MKFAT32) --content $(ENVSTAGE) --out $(ENVVOLUME) \
+	        --size-bytes $(P4_BOARD_FLASHENV_SIZE_BYTES) \
+	        --part-start 1 --fat-bits 12 \
+	        --serial $(ENV_SERIAL) --timestamp $(BASE_TIMESTAMP) \
+	        --label $(ENV_LABEL) || exit 1 ; \
+	    $(ECHO) "Write it once (it then holds the board's settings) at \
+$(P4_BOARD_FLASHENV_OFFSET)" ; \
+	fi
 
 %common

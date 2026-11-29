@@ -9,6 +9,16 @@
 
 Echo "AROS esp32p4-riscv, read-only flash volume"
 
+; ENVARC: on the writable arosenv partition (flashdisk.device unit 1),
+; so saved settings survive a reboot. Without it, or while it is not
+; formatted, ENVARC: stays on the read-only SYS:Prefs/Env-Archive.
+Assign >NIL: EXISTS FLASHDISK1P0:
+If NOT WARN
+    FailAt 21
+    Assign >NIL: ENVARC: FLASHDISK1P0:
+    FailAt 10
+EndIf
+
 ; Transient state in RAM:, so programs that keep logs (T:) or settings
 ; (ENV:) never write to SYS:.  ENV: is the working copy, filled from
 ; ENVARC: as the standard sequence does.
