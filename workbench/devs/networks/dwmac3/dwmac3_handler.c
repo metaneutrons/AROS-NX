@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: DesignWare MAC SANA-II driver, the command set.
+    Desc: DesignWare GMAC (3.x) SANA-II driver, the command set.
 */
 
 #include <aros/debug.h>

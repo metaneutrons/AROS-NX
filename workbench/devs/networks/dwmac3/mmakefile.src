@@ -1,23 +1,23 @@
 include $(SRCDIR)/config/aros.cfg
 
 #
-# SANA-II driver for the DesignWare MAC, 4.x/5.x register generation.
+# SANA-II driver for the DesignWare GMAC, 3.x register generation.
 #
 # Only built for a target that asks for it, since the controller is
 # found through the platform's device tree rather than a probeable bus.
 #
 
-FILES := dwmac_dt dwmac_hw dwmac_unit dwmac_handler
+FILES := dwmac3_dt dwmac3_hw dwmac3_unit dwmac3_handler
 
 USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
 
 USER_LDFLAGS := -static
 
-#MM workbench-devs-networks-dwmac-riscv64 : linklibs-fdt
+#MM workbench-devs-networks-dwmac3 : linklibs-fdt
 
-%build_module mmake=workbench-devs-networks-dwmac-riscv64 \
-    modname=dwmac modtype=device \
-    files="dwmac_init $(FILES)" \
+%build_module mmake=workbench-devs-networks-dwmac3 \
+    modname=dwmac3 modtype=device \
+    files="dwmac3_init $(FILES)" \
     moduledir=Devs/Networks uselibs="fdt"
 
 %common

@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: DesignWare MAC SANA-II driver, initialisation.
+    Desc: DesignWare GMAC (3.x) SANA-II driver, initialisation.
 */
 
 #include <aros/debug.h>
@@ -40,11 +40,11 @@ static BOOL DWMAC_ProbePHY(struct dwmac_hw *hw)
 
     if ((id1 == 0xffff && id2 == 0xffff) || (id1 == 0 && id2 == 0))
     {
-        D(bug("[dwmac] nothing answering at mdio address %u\n", phy);)
+        D(bug("[dwmac3] nothing answering at mdio address %u\n", phy);)
         return FALSE;
     }
 
-    D(bug("[dwmac] phy %u: id %04x%04x, bmsr %04x\n", phy,
+    D(bug("[dwmac3] phy %u: id %04x%04x, bmsr %04x\n", phy,
           (UWORD)id1, (UWORD)id2,
           (UWORD)DWMAC_MDIORead(hw, phy, MII_BMSR));)
 
@@ -64,14 +64,14 @@ static int DWMAC_Init(LIBBASETYPEPTR LIBBASE)
     LIBBASE->dwm_ExecLockBase = OpenResource("execlock.resource");
     if (!LIBBASE->dwm_KernelBase)
     {
-        D(bug("[dwmac] no kernel.resource\n");)
+        D(bug("[dwmac3] no kernel.resource\n");)
         return FALSE;
     }
 
     LIBBASE->dwm_UtilityBase = TaggedOpenLibrary(TAGGEDOPEN_UTILITY);
     if (!LIBBASE->dwm_UtilityBase)
     {
-        D(bug("[dwmac] no utility.library\n");)
+        D(bug("[dwmac3] no utility.library\n");)
         return FALSE;
     }
 
@@ -87,17 +87,18 @@ static int DWMAC_Init(LIBBASETYPEPTR LIBBASE)
 
     if (version == 0 || version == 0xffffffff)
     {
-        D(bug("[dwmac] register block reads %08x - not there\n", version);)
+        D(bug("[dwmac3] register block reads %08x - not there\n", version);)
         return FALSE;
     }
 
-    D(bug("[dwmac] core %u.%u (version %08x)\n",
+    D(bug("[dwmac3] core %u.%u (version %08x)\n",
           DWMAC_VERSION_CORE(version) >> 4,
           DWMAC_VERSION_CORE(version) & 0xf, version);)
 
-    if (DWMAC_VERSION_CORE(version) < 0x40)
+    if (DWMAC_VERSION_CORE(version) < 0x30 ||
+        DWMAC_VERSION_CORE(version) >= 0x40)
     {
-        D(bug("[dwmac] core predates the register map this drives\n");)
+        D(bug("[dwmac3] core is not of the generation this drives\n");)
         return FALSE;
     }
 
@@ -223,7 +224,7 @@ static int DWMAC_Open(LIBBASETYPEPTR LIBBASE, struct IORequest *io,
 
     if (io->io_Message.mn_Length < sizeof(struct IOSana2Req))
     {
-        D(bug("[dwmac] open request is not a sana2 one\n");)
+        D(bug("[dwmac3] open request is not a sana2 one\n");)
         return FALSE;
     }
 
@@ -253,7 +254,7 @@ static int DWMAC_Open(LIBBASETYPEPTR LIBBASE, struct IORequest *io,
 
     if (!opener->rx_function || !opener->tx_function)
     {
-        D(bug("[dwmac] opener brought no copy functions\n");)
+        D(bug("[dwmac3] opener brought no copy functions\n");)
         FreeMem(opener, sizeof(struct Opener));
         return FALSE;
     }

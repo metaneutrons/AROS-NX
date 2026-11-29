@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: Finding a DesignWare MAC on a machine described by a device tree.
+    Desc: Finding a DesignWare GMAC (3.x) on a machine described by a device tree.
 
     Everything that knows how this platform describes its hardware lives
     here. A machine offering openfirmware.resource could answer the same
@@ -23,17 +23,16 @@
 #include "dwmac3.h"
 
 /*
- * The parts this driver can drive. A 3.x core answers to "snps,dwmac"
- * as well but has a different register map, so only the generations
- * sharing the 4.x/5.x layout are listed.
+ * The parts this driver can drive: the 3.x generation, which answers to
+ * "snps,dwmac" as well but has a register map of its own. The 4.x/5.x
+ * parts are dwmac.device's.
  */
 static CONST_STRPTR const dwmac_compatible[] =
 {
-    "snps,dwmac-5.10a",
-    "snps,dwmac-5.00a",
-    "snps,dwmac-4.20a",
-    "snps,dwmac-4.10a",
-    "snps,dwmac-4.00",
+    "snps,dwmac-3.710",
+    "snps,dwmac-3.70a",
+    "snps,dwmac-3.610",
+    "snps,dwmac-3.50a",
     NULL
 };
 
@@ -153,7 +152,7 @@ BOOL DWMAC_Discover(struct DWMACBase *base, struct dwmac_hw *hw)
                            (struct TagItem *)bootinfo);
     if (!dtb || !FDT_Open(dtb))
     {
-        D(bug("[dwmac] no device tree to search\n");)
+        D(bug("[dwmac3] no device tree to search\n");)
         return FALSE;
     }
 
@@ -166,19 +165,19 @@ BOOL DWMAC_Discover(struct DWMACBase *base, struct dwmac_hw *hw)
 
     if (node == FDT_NONE)
     {
-        D(bug("[dwmac] no controller of a generation this drives\n");)
+        D(bug("[dwmac3] no controller of a generation this drives\n");)
         return FALSE;
     }
 
     if (!dwmac_enabled(node))
     {
-        D(bug("[dwmac] %s is disabled\n", FDT_NodeName(node));)
+        D(bug("[dwmac3] %s is disabled\n", FDT_NodeName(node));)
         return FALSE;
     }
 
     if (!FDT_GetReg(node, 0, &addr, &size) || !addr || !size)
     {
-        D(bug("[dwmac] %s has no registers\n", FDT_NodeName(node));)
+        D(bug("[dwmac3] %s has no registers\n", FDT_NodeName(node));)
         return FALSE;
     }
 
@@ -193,6 +192,14 @@ BOOL DWMAC_Discover(struct DWMACBase *base, struct dwmac_hw *hw)
 
     hw->phyAddr = dwmac_phyaddress(node);
     hw->csrClock = dwmac_csrclock(node);
+
+    /*
+     * The 3.x part has no register that gives its fifo sizes, and an
+     * integrator may make them smaller than a frame; the binding's
+     * properties say so where it matters (0: not given).
+     */
+    hw->rxFifo = FDT_GetPropU32(node, "rx-fifo-depth", 0);
+    hw->txFifo = FDT_GetPropU32(node, "tx-fifo-depth", 0);
 
     /* Firmware sometimes leaves the address it used in the tree */
     hw->haveMacAddr = FALSE;
@@ -211,14 +218,14 @@ BOOL DWMAC_Discover(struct DWMACBase *base, struct dwmac_hw *hw)
     if (!KrnMapGlobal((APTR)hw->phys, (APTR)hw->phys, (ULONG)hw->size,
                       MAP_Readable | MAP_Writable))
     {
-        D(bug("[dwmac] could not map %p+%p\n", (APTR)hw->phys,
+        D(bug("[dwmac3] could not map %p+%p\n", (APTR)hw->phys,
               (APTR)hw->size);)
         return FALSE;
     }
 
     hw->base = hw->phys;
 
-    D(bug("[dwmac] %s @ %p+%p (mapped %p), irq %u, phy %u, csr %uHz\n",
+    D(bug("[dwmac3] %s @ %p+%p (mapped %p), irq %u, phy %u, csr %uHz\n",
           FDT_NodeName(node), (APTR)hw->phys, (APTR)hw->size,
           (APTR)hw->base, hw->irq, hw->phyAddr, hw->csrClock);)
 

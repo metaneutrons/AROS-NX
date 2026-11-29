@@ -1,7 +1,7 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: DesignWare MAC register, mdio and PHY access.
+    Desc: DesignWare GMAC (3.x) register, mdio and PHY access.
 */
 
 #include <aros/debug.h>
@@ -67,13 +67,12 @@ static ULONG dwmac_csrrange(ULONG hz)
         return 4;
     if (mhz >= 250 && mhz < 300)
         return 5;
-    if (mhz >= 300 && mhz < 500)
-        return 6;
-    if (mhz >= 500 && mhz < 800)
-        return 7;
 
-    /* Nothing sensible to go on - the slowest divider is the safe one */
-    return 7;
+    /*
+     * Nothing sensible to go on: the slowest divider this generation
+     * has (clock / 124) is the safe one.
+     */
+    return 5;
 }
 
 /*
@@ -91,7 +90,7 @@ static BOOL dwmac_mdiowait(struct dwmac_hw *hw)
             return TRUE;
     }
 
-    D(bug("[dwmac] mdio bus stayed busy\n");)
+    D(bug("[dwmac3] mdio bus stayed busy\n");)
 
     return FALSE;
 }
@@ -110,8 +109,7 @@ LONG DWMAC_MDIORead(struct dwmac_hw *hw, ULONG phy, ULONG reg)
     if (!dwmac_mdiowait(hw))
         return -1;
 
-    DWMAC_Write(hw, DWMAC_MAC_MDIO_ADDR,
-                dwmac_mdioaddr(hw, phy, reg) | DWMAC_MDIO_GOC_READ);
+    DWMAC_Write(hw, DWMAC_MAC_MDIO_ADDR, dwmac_mdioaddr(hw, phy, reg));
 
     if (!dwmac_mdiowait(hw))
         return -1;
@@ -126,27 +124,27 @@ BOOL DWMAC_MDIOWrite(struct dwmac_hw *hw, ULONG phy, ULONG reg, UWORD val)
 
     DWMAC_Write(hw, DWMAC_MAC_MDIO_DATA, (ULONG)val);
     DWMAC_Write(hw, DWMAC_MAC_MDIO_ADDR,
-                dwmac_mdioaddr(hw, phy, reg) | DWMAC_MDIO_GOC_WRITE);
+                dwmac_mdioaddr(hw, phy, reg) | DWMAC_MDIO_WRITE);
 
     return dwmac_mdiowait(hw);
 }
 
 /*
  * Reset the whole block and set up everything that does not depend on
- * the link: bus mode, fifo thresholds, queue routing. The reset clears
- * every register, so this has to run before anything else is written.
+ * the link: bus mode and fifo handling. The reset clears every register,
+ * so this has to run before anything else is written. It also needs the
+ * PHY's reference clock running, which the platform sees to.
  */
 BOOL DWMAC_HWInit(struct dwmac_hw *hw)
 {
     ULONG spins = 1000000;
-    ULONG feat1, txfifo, rxfifo;
 
-    DWMAC_Write(hw, DWMAC_DMA_MODE, DWMAC_DMA_MODE_SWR);
-    while (DWMAC_Read(hw, DWMAC_DMA_MODE) & DWMAC_DMA_MODE_SWR)
+    DWMAC_Write(hw, DWMAC_DMA_BUS_MODE, DWMAC_DMA_BUS_SWR);
+    while (DWMAC_Read(hw, DWMAC_DMA_BUS_MODE) & DWMAC_DMA_BUS_SWR)
     {
         if (!spins--)
         {
-            D(bug("[dwmac] reset never completed\n");)
+            D(bug("[dwmac3] reset never completed\n");)
             return FALSE;
         }
     }
@@ -155,33 +153,30 @@ BOOL DWMAC_HWInit(struct dwmac_hw *hw)
     DWMAC_Write(hw, DWMAC_MMC_RX_INT_MASK, 0xffffffff);
     DWMAC_Write(hw, DWMAC_MMC_TX_INT_MASK, 0xffffffff);
     DWMAC_Write(hw, DWMAC_MMC_RX_IPC_INT_MASK, 0xffffffff);
+    DWMAC_Write(hw, DWMAC_MAC_INT_MASK, DWMAC_MAC_INT_MASK_ALL);
 
-    /* Descriptors carry 64-bit buffer addresses; RAM sits above 2GB */
-    DWMAC_Write(hw, DWMAC_DMA_SYSBUS_MODE,
-                DWMAC_DMA_SYSBUS_EAME | DWMAC_DMA_SYSBUS_BLEN16 |
-                DWMAC_DMA_SYSBUS_BLEN8 | DWMAC_DMA_SYSBUS_BLEN4);
+    /* 32-byte descriptors, bursts of up to 8 beats, aligned and fixed */
+    DWMAC_Write(hw, DWMAC_DMA_BUS_MODE,
+                DWMAC_DMA_BUS_ATDS | (8 << DWMAC_DMA_BUS_PBL_SHIFT) |
+                DWMAC_DMA_BUS_FB | DWMAC_DMA_BUS_AAL);
 
     /*
-     * Store and forward both ways, with the queues sized to the fifos
-     * the integrator chose. The size fields count 256-byte units, less
-     * one.
+     * Store and forward where a whole frame fits the fifo, or where nobody
+     * said it does not; otherwise the 64-byte threshold, or every frame
+     * longer than the fifo is lost to an overflow (the ESP32-P4's receive
+     * fifo holds 256 bytes). The engines are started when online.
      */
-    feat1 = DWMAC_Read(hw, DWMAC_MAC_HW_FEATURE1);
-    txfifo = 128 << DWMAC_HWFEAT1_TXFIFO(feat1);
-    rxfifo = 128 << DWMAC_HWFEAT1_RXFIFO(feat1);
+    {
+        ULONG opmode = DWMAC_DMA_OP_OSF;
 
-    DWMAC_Write(hw, DWMAC_MTL_TXQ0_OPMODE,
-                ((txfifo / 256 - 1) << DWMAC_MTL_TXQ_TQS_SHIFT) |
-                DWMAC_MTL_TXQ_TSF | DWMAC_MTL_TXQ_EN);
-    DWMAC_Write(hw, DWMAC_MTL_RXQ0_OPMODE,
-                ((rxfifo / 256 - 1) << DWMAC_MTL_RXQ_RQS_SHIFT) |
-                DWMAC_MTL_RXQ_RSF);
+        if (!hw->rxFifo || hw->rxFifo >= ETH_MAXPACKETSIZE + ETH_CRCSIZE)
+            opmode |= DWMAC_DMA_OP_RSF;
+        if (!hw->txFifo || hw->txFifo >= ETH_MAXPACKETSIZE + ETH_CRCSIZE)
+            opmode |= DWMAC_DMA_OP_TSF;
+        DWMAC_Write(hw, DWMAC_DMA_OPMODE, opmode);
+    }
 
-    /* Receive traffic lands in queue 0, which must be switched on */
-    DWMAC_Write(hw, DWMAC_MAC_RXQ_CTRL0, DWMAC_RXQ0_ENABLE_DCB);
-
-    DWMAC_Write(hw, DWMAC_MAC_INT_ENABLE, 0);
-    DWMAC_Write(hw, DWMAC_DMA_CH0_INT_ENABLE, 0);
+    DWMAC_Write(hw, DWMAC_DMA_INT_ENABLE, 0);
 
     return TRUE;
 }
@@ -242,7 +237,7 @@ BOOL DWMAC_PHYInit(struct dwmac_hw *hw)
             return FALSE;
         if (!spins--)
         {
-            D(bug("[dwmac] phy stuck in reset\n");)
+            D(bug("[dwmac3] phy stuck in reset\n");)
             return FALSE;
         }
     } while (bmcr & BMCR_RESET);
