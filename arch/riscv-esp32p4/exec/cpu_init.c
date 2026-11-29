@@ -83,6 +83,58 @@ AROS_LH0(void, CacheClearU_P4,
     AROS_LIBFUNC_EXIT
 }
 
+/*
+ * DMA on this SoC does not see the CPU caches: neither the L1 data cache
+ * in front of the internal SRAM nor the L2 in front of PSRAM. The
+ * generic CachePreDMA()/CachePostDMA() assume a coherent machine and do
+ * nothing, which leaves a bus master reading stale memory and the CPU
+ * reading stale lines. The semantics are the ones riscv64-sbi gives them
+ * with Zicbom, done with the kernel's range routines, which take the same
+ * lock as every other cache maintenance on the chip:
+ *
+ *   device reads RAM:  write the range back before the transfer;
+ *   device writes RAM: write back and discard before the transfer, so
+ *                      no dirty line is evicted over the device's data,
+ *                      and again after it, so the CPU reads memory.
+ *
+ * Write back and discard rather than discard alone, so an edge line
+ * shared with unrelated dirty data survives; clean lines just drop.
+ */
+AROS_LH3(APTR, CachePreDMA_P4,
+    AROS_LHA(APTR,    address, A0),
+    AROS_LHA(ULONG *, length,  A1),
+    AROS_LHA(ULONG,   flags,   D0),
+    struct ExecBase *, SysBase, 127, Exec)
+{
+    AROS_LIBFUNC_INIT
+
+    if (length && *length)
+    {
+        if (flags & DMA_ReadFromRAM)
+            krnP4CacheWritebackData(address, *length);
+        else
+            krnP4CacheSyncData(address, *length);
+    }
+
+    return address;
+
+    AROS_LIBFUNC_EXIT
+}
+
+AROS_LH3(void, CachePostDMA_P4,
+    AROS_LHA(APTR,    address, A0),
+    AROS_LHA(ULONG *, length,  A1),
+    AROS_LHA(ULONG,   flags,   D0),
+    struct ExecBase *, SysBase, 128, Exec)
+{
+    AROS_LIBFUNC_INIT
+
+    if (!(flags & DMA_ReadFromRAM) && length && *length)
+        krnP4CacheSyncData(address, *length);
+
+    AROS_LIBFUNC_EXIT
+}
+
 static int cpu_Init(struct ExecBase *SysBase)
 {
     /*
@@ -96,6 +148,10 @@ static int cpu_Init(struct ExecBase *SysBase)
                 AROS_SLIB_ENTRY(CacheClearE_P4, Exec, LVOCacheClearE));
     SetFunction(&SysBase->LibNode, -LVOCacheClearU * LIB_VECTSIZE,
                 AROS_SLIB_ENTRY(CacheClearU_P4, Exec, LVOCacheClearU));
+    SetFunction(&SysBase->LibNode, -LVOCachePreDMA * LIB_VECTSIZE,
+                AROS_SLIB_ENTRY(CachePreDMA_P4, Exec, LVOCachePreDMA));
+    SetFunction(&SysBase->LibNode, -LVOCachePostDMA * LIB_VECTSIZE,
+                AROS_SLIB_ENTRY(CachePostDMA_P4, Exec, LVOCachePostDMA));
 
     D(bug("[Exec] esp32p4: instruction fetch reconciled through the ROM"
           " cache routines\n"));
