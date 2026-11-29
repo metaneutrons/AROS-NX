@@ -10,3 +10,15 @@
 
 Echo "AROS esp32p4-riscv, read-only bring-up"
 Echo "SYS: is mounted read-only on purpose; transient state belongs in RAM:"
+
+; Transient state in RAM:, so programs that keep logs (T:) or settings
+; (ENV:) never write to SYS:
+MakeDir RAM:T RAM:Env >NIL:
+Assign T: RAM:T
+Assign ENV: RAM:Env
+
+; The network: AROSTCP brings up the interfaces in its db/interfaces and
+; leaves DHCP to its dhcpd service
+If EXISTS SYS:System/Network/AROSTCP/C/AROSTCP
+    Run >NIL: SYS:System/Network/AROSTCP/C/AROSTCP
+EndIf

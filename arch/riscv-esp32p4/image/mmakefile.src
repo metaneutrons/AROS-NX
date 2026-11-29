@@ -31,15 +31,43 @@ BASE_C := Assign Avail Copy Date Delete Dir Info List MakeDir Mount \
           Ask Reboot Execute LoadResource Resident Relabel SetDate Touch \
           Filenote Lock DiskChange AddBuffers Break
 
-# The C runtime the C: commands open at run time
-BASE_LIBS := stdc.library stdcio.library posixc.library
+# The C runtime the C: commands open at run time; locale.library (with
+# the iffparse.library it reads its preferences with) is also what
+# ram.handler needs to start, so without it there is no RAM:. fd,
+# usergroup and dos64 are what posixc and the network stack open, and
+# AROSTCP will not start without rexxsyslib and commodities.
+BASE_LIBS := stdc.library stdcio.library posixc.library locale.library \
+             iffparse.library fd.library usergroup.library dos64.library \
+             rexxsyslib.library commodities.library
 
 # Network drivers, and the test that checks one without a TCP/IP stack
 BASE_NETDEVS := dwmac3.device
 BASE_TESTS    := devices/sana2dhcp/sana2dhcptest
 
+# AROSTCP for IPv4 with its DHCP service, from System/Network as a full
+# installation lays it out; the board's db/ files replace the stock ones
+# below (content/System)
+BASE_NET := System/Network/AROSTCP/C/AROSTCP \
+            System/Network/AROSTCP/C/dhclient \
+            System/Network/AROSTCP/Libs/inet.prot \
+            System/Network/AROSTCP/Libs/transport.prot \
+            System/Network/AROSTCP/Libs/netconfig.atcp \
+            System/Network/AROSTCP/Libs/resolver.atcp \
+            System/Network/AROSTCP/Libs/packet.atcp \
+            System/Network/AROSTCP/Libs/admin.atcp \
+            System/Network/Services/dhcpd
+BASE_NETDB := general.config group hosts inet.access interfaces netdb \
+              netdb-myhost networks passwd protocols services static-routes
+
 #MM kernel-basevolume-esp32p4-riscv : workbench-c compiler-stdc compiler-stdcio \
-#MM     compiler-posixc workbench-devs-networks-dwmac3 test-devices-sana2dhcp
+#MM     compiler-posixc workbench-libs-locale workbench-libs-iffparse \
+#MM     workbench-libs-fd \
+#MM     workbench-libs-usergroup kernel-dos64 workbench-libs-rexxsyslib \
+#MM     workbench-libs-commodities \
+#MM     workbench-devs-networks-dwmac3 test-devices-sana2dhcp \
+#MM     workbench-network-stacks-arostcp-bsdsocket \
+#MM     workbench-network-stacks-arostcp-services-dhcp \
+#MM     workbench-network-stacks-arostcp-db network-dhcp-client
 kernel-basevolume-esp32p4-riscv :
 	@$(RM) -r $(BASESTAGE)
 	@$(MKDIR) -p $(BASESTAGE)/C $(BASESTAGE)/S $(BASESTAGE)/Libs \
@@ -57,6 +85,19 @@ kernel-basevolume-esp32p4-riscv :
 	@for f in $(BASE_TESTS) ; do \
 	    $(CP) $(AROS_TESTS)/$$f $(BASESTAGE)/Tests/ || exit 1 ; \
 	done
+	@for f in $(BASE_NET) ; do \
+	    $(MKDIR) -p $(BASESTAGE)/`dirname $$f` && \
+	    $(CP) $(AROSDIR)/$$f $(BASESTAGE)/$$f || exit 1 ; \
+	done
+	@$(MKDIR) -p $(BASESTAGE)/System/Network/AROSTCP/db/services.d
+	@for f in $(BASE_NETDB) ; do \
+	    $(CP) $(AROSDIR)/System/Network/AROSTCP/db/$$f \
+	        $(BASESTAGE)/System/Network/AROSTCP/db/$$f || exit 1 ; \
+	done
+	@$(CP) $(AROSDIR)/System/Network/AROSTCP/db/services.d/dhcp \
+	    $(BASESTAGE)/System/Network/AROSTCP/db/services.d/dhcp
+	@$(CP) $(SRCDIR)/$(CURDIR)/content/System/Network/AROSTCP/db/* \
+	    $(BASESTAGE)/System/Network/AROSTCP/db/
 	@# Debug information alone would not fit the volume; the symbols the
 	@# loader relocates against stay
 	@for f in $(BASESTAGE)/C/* $(BASESTAGE)/Libs/* \
@@ -69,6 +110,19 @@ kernel-basevolume-esp32p4-riscv :
 	@# without a keyboard
 	@if [ "$(BASE_NETTEST)" = "1" ] ; then \
 	    $(ECHO) "SYS:Tests/sana2dhcptest" >> $(BASESTAGE)/S/Startup-Sequence ; \
+	fi
+	@# BASE_NETDIAG=1: a startup that marks each step, keeps going past
+	@# failures and shows the stack's output, the processes and its log,
+	@# for a board without a keyboard
+	@if [ "$(BASE_NETDIAG)" = "1" ] ; then \
+	    printf '%s\n' 'FailAt 21' 'Echo "diag: info"' 'Info' 'Echo "diag: assign list"' 'Assign' 'Echo "diag: makedir"' \
+	        'MakeDir RAM:T RAM:Env' 'Echo "diag: assign"' \
+	        'Assign T: RAM:T' 'Assign ENV: RAM:Env' \
+	        'Echo "diag: start stack"' \
+	        'Run SYS:System/Network/AROSTCP/C/AROSTCP' \
+	        'Echo "diag: wait"' 'Wait 10' 'Echo "diag: dhclient"' 'Run SYS:System/Network/AROSTCP/C/dhclient -d -v net0' 'Wait 20' 'Echo "diag: status"' 'Status' \
+	        'List RAM:T' 'Echo "diag: done"' \
+	        > $(BASESTAGE)/S/Startup-Sequence ; \
 	fi
 	@# The marker __dos_IsBootable() searches for, from the build's own
 	@# CPU name so it cannot drift from the target
