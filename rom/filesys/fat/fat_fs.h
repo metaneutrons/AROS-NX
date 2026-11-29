@@ -288,6 +288,12 @@ struct Globals
     BOOL disk_inserted;
     BOOL formatting;
 
+    /* What TD_PROTSTATUS said about the medium, re-asked on every insert.
+     * A device that answers "protected" is refused every mutating packet
+     * before it reaches the switch in ProcessPackets(), so no dirty cache
+     * block is ever produced for a write that cannot happen. */
+    BOOL disk_writeprotected;
+
     /* Character sets translation */
     UBYTE from_unicode[65536];
     UWORD to_unicode[256];
