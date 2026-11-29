@@ -193,6 +193,8 @@ static void ethernet_node(void)
     prop_u32("clocks", PHANDLE_SYSCLK);
     PROP_STR("clock-names", "stmmaceth");
     PROP_STR("phy-mode", "rmii");
+    /* ESP-IDF: "Rx FIFO is only 256B" (emac_hal_init_dma_default()) */
+    prop_u32("rx-fifo-depth", 256);
     if ((hi | lo) != 0)
         prop("local-mac-address", mac, 6);
 
