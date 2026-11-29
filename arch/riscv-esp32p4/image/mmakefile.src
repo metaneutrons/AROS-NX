@@ -95,7 +95,8 @@ BASE_NETDB := general.config group hosts inet.access interfaces netdb \
 #MM     workbench-libs-diskfont workbench-libs-icon workbench-libs-muimaster \
 #MM     workbench-libs-muiscreen workbench-libs-workbench workbench-libs-png \
 #MM     workbench-libs-z workbench-datatypes-picture workbench-datatypes-png \
-#MM     workbench-devs-datatypes workbench-c-adddatatypes workbench-c-iprefs
+#MM     workbench-devs-datatypes workbench-c-adddatatypes workbench-c-iprefs \
+#MM     workbench-prefs-touchscreen
 kernel-basevolume-esp32p4-riscv :
 	@$(RM) -r $(BASESTAGE)
 	@$(MKDIR) -p $(BASESTAGE)/C $(BASESTAGE)/S $(BASESTAGE)/Libs \
@@ -123,6 +124,11 @@ kernel-basevolume-esp32p4-riscv :
 	    $(AROSDIR)/Classes/DataTypes/png.datatype $(BASESTAGE)/Classes/DataTypes/
 	@$(CP) $(AROSDIR)/Devs/DataTypes/PNG $(BASESTAGE)/Devs/DataTypes/PNG
 	@$(CP) -r $(AROSDIR)/System/Wanderer $(BASESTAGE)/System/
+	@# The touch panel's calibration and gesture editor; what it saves
+	@# goes to ENVARC:Sys, which is the writable arosenv partition
+	@$(MKDIR) -p $(BASESTAGE)/Prefs
+	@$(CP) $(AROSDIR)/Prefs/Touchscreen $(AROSDIR)/Prefs/Touchscreen.info \
+	    $(BASESTAGE)/Prefs/
 	@$(CP) -r $(SRCDIR)/images/Themes/$(WB_THEME) \
 	    $(BASESTAGE)/Prefs/Presets/Themes/
 	@for f in $(BASE_TESTS) ; do \
@@ -166,7 +172,8 @@ kernel-basevolume-esp32p4-riscv :
 	@for f in $(BASESTAGE)/C/* $(BASESTAGE)/Libs/* \
 	          $(BASESTAGE)/Devs/Networks/* $(BASESTAGE)/Tests/* \
 	          $(BASESTAGE)/Classes/Zune/* $(BASESTAGE)/Classes/DataTypes/* \
-	          $(BASESTAGE)/System/Wanderer/Wanderer ; do \
+	          $(BASESTAGE)/System/Wanderer/Wanderer \
+	          $(BASESTAGE)/Prefs/Touchscreen ; do \
 	    [ -f $$f ] || continue ; \
 	    $(TARGET_STRIP) --strip-debug $$f || exit 1 ; \
 	done
