@@ -67,6 +67,24 @@ typedef void (*rom_cache_resume_t)(uint32_t autoload);
                              P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2)
 #define P4_CACHE_MAP_ICACHES (P4_CACHE_MAP_L1_ICACHE_0 | P4_CACHE_MAP_L1_ICACHE_1)
 
+/*
+ * Which data caches hold a range. The internal SRAM is cached by the L1
+ * data cache only; flash and PSRAM go through the L2 as well. The ROM
+ * range routines want exactly the caches the address goes through:
+ * handed the L2 for an internal address, they leave the L1 lines alone,
+ * and a DMA buffer there is then neither written back nor invalidated.
+ * ESP-IDF chooses the same way (cache_ll_vaddr_to_cache_level_id()).
+ */
+static inline __attribute__((always_inline)) uint32_t
+data_map(void *addr, unsigned long len)
+{
+    unsigned long a = (unsigned long)addr;
+
+    if (a >= P4_SRAM_BASE && a + len <= P4_SRAM_END)
+        return P4_CACHE_MAP_L1_DCACHE;
+    return P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2;
+}
+
 /* components/riscv/include/riscv/rv_utils.h: MHCR is CSR 0x7c1, and these
    three bits are the return stack, the predictive jump and the branch
    target buffer. */
@@ -132,8 +150,7 @@ P4_SRAMCODE void krnP4SyncCode(void *addr, unsigned long len)
         return;
 
     state = krnP4LockTake(&cache_lock);
-    wb(P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2, (uint32_t)(unsigned long)addr,
-       (uint32_t)len);
+    wb(data_map(addr, len), (uint32_t)(unsigned long)addr, (uint32_t)len);
     inv(P4_CACHE_MAP_ICACHES, (uint32_t)(unsigned long)addr, (uint32_t)len);
     krnP4LockRelease(&cache_lock, state);
 
@@ -201,8 +218,7 @@ P4_SRAMCODE void krnP4CacheWritebackData(void *addr, unsigned long len)
         return;
 
     state = krnP4LockTake(&cache_lock);
-    wb(P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2,
-       (uint32_t)(unsigned long)addr, (uint32_t)len);
+    wb(data_map(addr, len), (uint32_t)(unsigned long)addr, (uint32_t)len);
     krnP4LockRelease(&cache_lock, state);
     asm volatile("fence rw, rw" ::: "memory");
 }
@@ -223,8 +239,7 @@ P4_SRAMCODE void krnP4CacheInvalidateData(void *addr, unsigned long len)
         return;
 
     state = krnP4LockTake(&cache_lock);
-    inv(P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2,
-        (uint32_t)(unsigned long)addr, (uint32_t)len);
+    inv(data_map(addr, len), (uint32_t)(unsigned long)addr, (uint32_t)len);
     krnP4LockRelease(&cache_lock, state);
     asm volatile("fence rw, rw" ::: "memory");
 }
@@ -248,10 +263,8 @@ P4_SRAMCODE void krnP4CacheSyncData(void *addr, unsigned long len)
         return;
 
     state = krnP4LockTake(&cache_lock);
-    wb(P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2,
-       (uint32_t)(unsigned long)addr, (uint32_t)len);
-    inv(P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2,
-        (uint32_t)(unsigned long)addr, (uint32_t)len);
+    wb(data_map(addr, len), (uint32_t)(unsigned long)addr, (uint32_t)len);
+    inv(data_map(addr, len), (uint32_t)(unsigned long)addr, (uint32_t)len);
     krnP4LockRelease(&cache_lock, state);
     asm volatile("fence rw, rw" ::: "memory");
 }
