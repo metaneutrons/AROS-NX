@@ -753,7 +753,12 @@ __startup AROS_CLI(ShellStart)
     if (AROS_CLI_Type == CLI_RUN) {
         VFPrintf(cli->cli_StandardError, "[CLI %ld]\n", (RAWARG)prntArgs);
     }
-    if (AROS_CLI_Type == CLI_NEWCLI) {
+    /* Announced to a person only: a shell whose streams are not all
+       interactive (a script from a pipe, a network session without a
+       terminal) would put this line into the script's output.
+       cli_Background says so already here; cli_Interactive is only set
+       once the shell runs. */
+    if (AROS_CLI_Type == CLI_NEWCLI && !cli->cli_Background) {
         VFPrintf(cli->cli_StandardOutput, "New Shell process %ld\n", (RAWARG)prntArgs);
     }
 
