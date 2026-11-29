@@ -354,6 +354,132 @@ int krnP4FlashCopy(unsigned long paddr, void *dest, unsigned long len)
     return src != NULL;
 }
 
+/*
+ * Writing flash at run time, one 4 KB sector at a time.
+ *
+ * Only the ENVARC partition may be written (__esp32p4_flashenv_base, found
+ * at boot by type and label). Everything else on this chip is either code
+ * the cache is executing or a volume the build owns, and a stray erase
+ * there costs a reflash.
+ *
+ * The erase and program go through the mask ROM's legacy SPI flash routines
+ * (esp32p4.rom.ld; identical in the base and the ECO5 ROM). While they run
+ * the flash cannot be read, so the window is the one flash_map_entries()
+ * uses: interrupts masked, the other hart parked in SRAM, L2 suspended.
+ * The ROM routines push frames, and a task's stack is usually in PSRAM,
+ * which the suspended L2 no longer reaches, so they run on a stack of
+ * their own in SRAM (krnP4CallOnStack, sramstack.S). The source bytes are
+ * copied to an SRAM bounce buffer first for the same reason.
+ *
+ * A sector erase holds this hart and the other one for tens of
+ * milliseconds. Acceptable for settings; not a path for bulk data.
+ */
+#define P4_ROM_SPIFLASH_ERASE_SECTOR    0x4FC0014CUL
+#define P4_ROM_SPIFLASH_WRITE           0x4FC00154UL
+#define P4_FLASH_SECTOR_SIZE            4096UL
+
+typedef int (*rom_spiflash_erase_sector_t)(uint32_t sector);
+typedef int (*rom_spiflash_write_t)(uint32_t dest, const uint32_t *src,
+                                    int32_t len);
+
+unsigned long __esp32p4_flashenv_base;
+unsigned long __esp32p4_flashenv_size;
+
+P4_SRAMDATA static uint32_t flash_bounce[P4_FLASH_SECTOR_SIZE / 4]
+    __attribute__((aligned(16)));
+P4_SRAMDATA static unsigned long flash_sram_stack[768]
+    __attribute__((aligned(16)));
+
+int krnP4CallOnStack(int (*fn)(unsigned long), unsigned long arg,
+                     void *stacktop);
+
+P4_SRAMCODE static int flash_sector_rom(unsigned long paddr)
+{
+    rom_spiflash_erase_sector_t erase =
+        (rom_spiflash_erase_sector_t)P4_ROM_SPIFLASH_ERASE_SECTOR;
+    rom_spiflash_write_t write = (rom_spiflash_write_t)P4_ROM_SPIFLASH_WRITE;
+    int rc;
+
+    rc = erase((uint32_t)(paddr / P4_FLASH_SECTOR_SIZE));
+    if (rc == 0)
+        rc = write((uint32_t)paddr, flash_bounce,
+                   (int32_t)P4_FLASH_SECTOR_SIZE);
+    return rc;
+}
+
+/* Returns the ROM's result, 0 for success, or -1 if the other hart did not
+   park and nothing was touched */
+P4_SRAMCODE static int flash_write_window(unsigned long paddr)
+{
+    unsigned long status = csr_read(mstatus);
+    unsigned long token;
+    int rc;
+
+    csr_clear(mstatus, MSTATUS_MIE);
+    if (!krnP4ParkOthers())
+    {
+        if (status & MSTATUS_MIE)
+            csr_set(mstatus, MSTATUS_MIE);
+        return -1;
+    }
+    token = krnP4CacheOff();
+
+    rc = krnP4CallOnStack(flash_sector_rom, paddr,
+                          &flash_sram_stack[sizeof(flash_sram_stack) /
+                                            sizeof(flash_sram_stack[0])]);
+
+    krnP4CacheOn(token);
+    krnP4UnparkOthers();
+
+    if (status & MSTATUS_MIE)
+        csr_set(mstatus, MSTATUS_MIE);
+    return rc;
+}
+
+/*
+ * Erase and program the 4 KB sector at flash offset paddr with src.
+ * Returns 1 on success, 0 when the sector is outside the ENVARC partition,
+ * not aligned, or the write failed. Shares flash_lock with the reader, so
+ * no copy interleaves with a write. Reads see the new bytes afterwards:
+ * krnP4FlashMap() remaps and invalidates the scratch window every time.
+ */
+int krnP4FlashWriteSector(unsigned long paddr, const void *src)
+{
+    unsigned long state;
+    unsigned long n;
+    int rc;
+
+    if (!__esp32p4_flashenv_base || (paddr & (P4_FLASH_SECTOR_SIZE - 1)) ||
+        paddr < __esp32p4_flashenv_base ||
+        paddr - __esp32p4_flashenv_base >= __esp32p4_flashenv_size ||
+        __esp32p4_flashenv_size - (paddr - __esp32p4_flashenv_base) <
+            P4_FLASH_SECTOR_SIZE)
+        return 0;
+
+    state = krnP4LockTake(&flash_lock);
+
+    if (((unsigned long)src & 3) == 0)
+    {
+        const uint32_t *s32 = src;
+
+        for (n = 0; n < P4_FLASH_SECTOR_SIZE / 4; n++)
+            flash_bounce[n] = s32[n];
+    }
+    else
+    {
+        const unsigned char *s = src;
+        unsigned char *d = (unsigned char *)flash_bounce;
+
+        for (n = 0; n < P4_FLASH_SECTOR_SIZE; n++)
+            d[n] = s[n];
+    }
+
+    rc = flash_write_window(paddr);
+
+    krnP4LockRelease(&flash_lock, state);
+    return rc == 0;
+}
+
 static inline uint16_t rd16(const unsigned char *p)
 {
     return (uint16_t)(p[0] | (p[1] << 8));

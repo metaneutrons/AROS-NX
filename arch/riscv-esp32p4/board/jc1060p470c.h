@@ -176,11 +176,15 @@
 /*
  * The flash volume has a partition of its own (jc1060p470c-partitions.csv):
  * the development layout without OTA, where the core is the factory app
- * (1 MB), the package has arosbsp (4 MB) and the volume takes the rest of
- * the 16 MB, 0x520000 to the end.
+ * (1 MB), the package has arosbsp (4 MB), the read-only system volume
+ * arosdisk the next 10.375 MB and the writable settings volume arosenv the
+ * last 512 KB.
  */
 #define P4_BOARD_FLASHDISK_PART_TYPE   0x41
 #define P4_BOARD_FLASHDISK_PART_LABEL  "arosdisk"
-#define P4_BOARD_FLASHDISK_SIZE        0x00AE0000UL
+#define P4_BOARD_FLASHDISK_SIZE        0x00A60000UL
+#define P4_BOARD_FLASHENV_PART_TYPE    0x41
+#define P4_BOARD_FLASHENV_PART_LABEL   "arosenv"
+#define P4_BOARD_FLASHENV_SIZE         0x00080000UL
 
 #endif

@@ -68,7 +68,8 @@ CFILES := \
 AFILES := \
         startup \
         traps \
-        secondary_smp
+        secondary_smp \
+        sramstack
 
 # P4_DISPLAY_TESTCARD=1: colour bars on the boot surface instead of black,
 # to see that the frame arrives from PSRAM in the expected order

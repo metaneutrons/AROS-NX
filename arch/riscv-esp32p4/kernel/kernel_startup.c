@@ -520,6 +520,24 @@ void kernel_cstart(unsigned long hartid, void *fdt)
         }
 #endif
 
+#if defined(P4_BOARD_FLASHENV_PART_LABEL)
+        /* The writable ENVARC partition. Only as large as the build
+           expects: krnP4FlashWriteSector() writes nowhere else. */
+        {
+            unsigned long env_off = 0, env_size = 0;
+
+            if (krnP4PartitionScan(P4_BOARD_FLASHENV_PART_TYPE,
+                                   P4_BOARD_FLASHENV_PART_LABEL,
+                                   &env_off, &env_size, 0) > 0 &&
+                env_size >= P4_BOARD_FLASHENV_SIZE &&
+                !(env_off & 0xFFF))
+            {
+                __esp32p4_flashenv_base = env_off;
+                __esp32p4_flashenv_size = P4_BOARD_FLASHENV_SIZE;
+            }
+        }
+#endif
+
         if (__esp32p4_psram_size && !__esp32p4_mh_psram &&
             !package_claimed_psram)
             (void)krnP4PublishPSRAM(P4_PSRAM_WINDOW_BASE);

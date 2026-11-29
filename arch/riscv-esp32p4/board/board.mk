@@ -65,12 +65,15 @@ P4_BOARD_REV_MAX := 199
 P4_BOARD_PARTITION_OFFSET := 0x8000
 P4_BOARD_PKG_LIMIT := 4194304
 P4_BOARD_CORE_LIMIT := 0x100000
-P4_BOARD_FLASHDISK_SIZE_MB := 10.875
-P4_BOARD_FLASHDISK_SIZE_BYTES := 0x00ae0000
+P4_BOARD_FLASHDISK_SIZE_MB := 10.375
+P4_BOARD_FLASHDISK_SIZE_BYTES := 0x00a60000
+P4_BOARD_FLASHENV_OFFSET := 0xf80000
+P4_BOARD_FLASHENV_SIZE_BYTES := 0x00080000
 P4_BOARD_FLASHDISK_OFFSET := 0x520000
 # Development layout without OTA (board/jc1060p470c-partitions.csv): core
 # in the 1 MB factory app at 0x20000, package in arosbsp at 0x120000, the
-# volume in arosdisk at 0x520000.
+# volume in arosdisk at 0x520000, the writable settings volume in arosenv
+# at 0xf80000.
 P4_BOARD_PACKAGE_OFFSET := 0x120000
 P4_BOARD_PARTITION_CSV := $(SRCDIR)/arch/riscv-esp32p4/board/jc1060p470c-partitions.csv
 # The GT911 runs from its own ROM; nothing to install.

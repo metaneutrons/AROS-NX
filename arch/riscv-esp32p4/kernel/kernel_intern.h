@@ -449,6 +449,11 @@ void krnP4FlashSurvey(void);
 int krnP4ABLayout(struct P4ABLayout *layout);
 void *krnP4FlashMap(unsigned long paddr, unsigned long len);
 int krnP4FlashCopy(unsigned long paddr, void *dest, unsigned long len);
+int krnP4FlashWriteSector(unsigned long paddr, const void *src);
+
+/* The writable ENVARC partition, zero until it has been found at boot */
+extern unsigned long __esp32p4_flashenv_base;
+extern unsigned long __esp32p4_flashenv_size;
 int krnP4PartitionScan(unsigned char want_type, const char *want_label,
                        unsigned long *out_off, unsigned long *out_size,
                        int report);
