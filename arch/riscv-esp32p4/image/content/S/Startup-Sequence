@@ -1,24 +1,42 @@
-; Minimal Startup-Sequence for the read-only bring-up.
+; Startup-Sequence for the read-only flash volume.
 ;
 ; The standard sequence is deliberately not used here.  It performs file
 ; management on SYS: (it makes directories, moves things, writes ENV:), and
-; during bring-up the medium is mounted read-only and must stay byte-identical
-; across board runs.  Anything that needs to write goes to RAM: instead, and
-; content is added to this file one line at a time, each audited.
+; the volume is mounted read-only.  Anything that needs to write goes to
+; RAM: instead, and content is added to this file one line at a time.
 ;
 ; Nothing below writes to SYS:.
 
-Echo "AROS esp32p4-riscv, read-only bring-up"
-Echo "SYS: is mounted read-only on purpose; transient state belongs in RAM:"
+Echo "AROS esp32p4-riscv, read-only flash volume"
 
 ; Transient state in RAM:, so programs that keep logs (T:) or settings
-; (ENV:) never write to SYS:
+; (ENV:) never write to SYS:.  ENV: is the working copy, filled from
+; ENVARC: as the standard sequence does.
 MakeDir RAM:T RAM:Env >NIL:
 Assign T: RAM:T
 Assign ENV: RAM:Env
+Copy >NIL: ENVARC: ENV: ALL NOPRO NOREQ QUIET
 
 ; The network: AROSTCP brings up the interfaces in its db/interfaces and
-; leaves DHCP to its dhcpd service
+; starts its services (DHCP, SSH) from db/services.d
 If EXISTS SYS:System/Network/AROSTCP/C/AROSTCP
     Run >NIL: SYS:System/Network/AROSTCP/C/AROSTCP
+EndIf
+
+; The desktop, if the volume carries it
+If EXISTS SYS:System/Wanderer/Wanderer
+    Assign LIBS: SYS:Classes ADD
+    Assign THEMES: SYS:Prefs/Presets/Themes
+    Assign THEME: THEMES:AROSDefault
+    Assign WANDERER: SYS:System/Wanderer DEFER
+    C:IPrefs
+    C:AddDataTypes DEVS:DataTypes/PNG QUIET
+    WANDERER:Wanderer
+
+    ; Wanderer's desktop is a backdrop window, which stays behind every
+    ; other window, so this boot console has to go for it to be seen.  A
+    ; shell is still to be had over SSH.
+    If NOT ERROR
+        EndCLI >NIL:
+    EndIf
 EndIf

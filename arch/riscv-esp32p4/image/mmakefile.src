@@ -25,6 +25,9 @@ BASE_SERIAL    ?= 0xa5051d20
 BASE_TIMESTAMP ?= 2026-01-01
 BASE_LABEL     ?= AROSP4BASE
 
+# The SSH host key, made on the build host once and reused
+SSH_HOST_KEY   := $(GENDIR)/$(CURDIR)/ssh_host_key
+
 # The everyday commands; all of C: does not fit the 4 MB volume
 BASE_C := Assign Avail Copy Date Delete Dir Info List MakeDir Mount \
           Protect Rename Search Status Type Version Wait Which Join Sort \
@@ -39,6 +42,15 @@ BASE_C := Assign Avail Copy Date Delete Dir Info List MakeDir Mount \
 BASE_LIBS := stdc.library stdcio.library posixc.library locale.library \
              iffparse.library fd.library usergroup.library dos64.library \
              rexxsyslib.library commodities.library
+
+# The desktop: Wanderer on Zune, with the libraries it opens, the PNG
+# datatype the theme's images need, and IPrefs to apply the preferences
+BASE_WB_LIBS := asl.library coolimages.library cybergraphics.library \
+                datatypes.library diskfont.library icon.library \
+                muimaster.library muiscreen.library workbench.library \
+                png.library z1.library
+BASE_WB_C    := AddDataTypes IPrefs
+WB_THEME     := AROSDefault
 
 # Network drivers, and the test that checks one without a TCP/IP stack
 BASE_NETDEVS := dwmac3.device
@@ -55,7 +67,8 @@ BASE_NET := System/Network/AROSTCP/C/AROSTCP \
             System/Network/AROSTCP/Libs/resolver.atcp \
             System/Network/AROSTCP/Libs/packet.atcp \
             System/Network/AROSTCP/Libs/admin.atcp \
-            System/Network/Services/dhcpd
+            System/Network/Services/dhcpd \
+            System/Network/Services/sshd
 BASE_NETDB := general.config group hosts inet.access interfaces netdb \
               netdb-myhost networks passwd protocols services static-routes
 
@@ -67,7 +80,14 @@ BASE_NETDB := general.config group hosts inet.access interfaces netdb \
 #MM     workbench-devs-networks-dwmac3 test-devices-sana2dhcp \
 #MM     workbench-network-stacks-arostcp-bsdsocket \
 #MM     workbench-network-stacks-arostcp-services-dhcp \
-#MM     workbench-network-stacks-arostcp-db network-dhcp-client
+#MM     workbench-network-stacks-arostcp-db network-dhcp-client \
+#MM     workbench-network-sshd workbench-network-sshd-svccfg \
+#MM     workbench-system-wanderer workbench-libs-asl workbench-libs-cgfx \
+#MM     workbench-libs-coolimages workbench-libs-datatypes \
+#MM     workbench-libs-diskfont workbench-libs-icon workbench-libs-muimaster \
+#MM     workbench-libs-muiscreen workbench-libs-workbench workbench-libs-png \
+#MM     workbench-libs-z workbench-datatypes-picture workbench-datatypes-png \
+#MM     workbench-devs-datatypes workbench-c-adddatatypes workbench-c-iprefs
 kernel-basevolume-esp32p4-riscv :
 	@$(RM) -r $(BASESTAGE)
 	@$(MKDIR) -p $(BASESTAGE)/C $(BASESTAGE)/S $(BASESTAGE)/Libs \
@@ -82,6 +102,21 @@ kernel-basevolume-esp32p4-riscv :
 	    $(CP) $(AROSDIR)/Devs/Networks/$$f $(BASESTAGE)/Devs/Networks/$$f \
 	        || exit 1 ; \
 	done
+	@for f in $(BASE_WB_LIBS) ; do \
+	    $(CP) $(AROSDIR)/Libs/$$f $(BASESTAGE)/Libs/$$f || exit 1 ; \
+	done
+	@for f in $(BASE_WB_C) ; do \
+	    $(CP) $(AROSDIR)/C/$$f $(BASESTAGE)/C/$$f || exit 1 ; \
+	done
+	@$(MKDIR) -p $(BASESTAGE)/Classes/DataTypes $(BASESTAGE)/Devs/DataTypes \
+	    $(BASESTAGE)/System $(BASESTAGE)/Prefs/Presets/Themes
+	@$(CP) -r $(AROSDIR)/Classes/Zune $(BASESTAGE)/Classes/
+	@$(CP) $(AROSDIR)/Classes/DataTypes/picture.datatype \
+	    $(AROSDIR)/Classes/DataTypes/png.datatype $(BASESTAGE)/Classes/DataTypes/
+	@$(CP) $(AROSDIR)/Devs/DataTypes/PNG $(BASESTAGE)/Devs/DataTypes/PNG
+	@$(CP) -r $(AROSDIR)/System/Wanderer $(BASESTAGE)/System/
+	@$(CP) -r $(SRCDIR)/images/Themes/$(WB_THEME) \
+	    $(BASESTAGE)/Prefs/Presets/Themes/
 	@for f in $(BASE_TESTS) ; do \
 	    $(CP) $(AROS_TESTS)/$$f $(BASESTAGE)/Tests/ || exit 1 ; \
 	done
@@ -96,12 +131,35 @@ kernel-basevolume-esp32p4-riscv :
 	done
 	@$(CP) $(AROSDIR)/System/Network/AROSTCP/db/services.d/dhcp \
 	    $(BASESTAGE)/System/Network/AROSTCP/db/services.d/dhcp
+	@# The stock service file leaves sshd off; on this volume it is wanted
+	@$(SED) -e 's/^Enabled=no/Enabled=yes/' \
+	    $(AROSDIR)/System/Network/AROSTCP/db/services.d/sshd \
+	    > $(BASESTAGE)/System/Network/AROSTCP/db/services.d/sshd
+	@# sshd reads ENVARC:SSH/ and would make its host key on first run,
+	@# which a read-only volume cannot keep. The key is made once on the
+	@# build host and kept in the build directory, never in the tree, so
+	@# its fingerprint survives every rebuild. BASE_SSH_AUTHORIZED_KEYS
+	@# names an OpenSSH public key file to accept; without it nobody can
+	@# log in.
+	@$(MKDIR) -p $(BASESTAGE)/Prefs/Env-Archive/SSH
+	@if [ ! -f $(SSH_HOST_KEY) ] ; then \
+	    ssh-keygen -q -t rsa -b 2048 -m PEM -N "" -C aros-esp32p4 \
+	        -f $(SSH_HOST_KEY) || exit 1 ; \
+	fi
+	@$(CP) $(SSH_HOST_KEY) $(BASESTAGE)/Prefs/Env-Archive/SSH/host_key
+	@if [ -n "$(BASE_SSH_AUTHORIZED_KEYS)" ] ; then \
+	    $(CP) $(BASE_SSH_AUTHORIZED_KEYS) \
+	        $(BASESTAGE)/Prefs/Env-Archive/SSH/authorized_keys || exit 1 ; \
+	fi
 	@$(CP) $(SRCDIR)/$(CURDIR)/content/System/Network/AROSTCP/db/* \
 	    $(BASESTAGE)/System/Network/AROSTCP/db/
 	@# Debug information alone would not fit the volume; the symbols the
 	@# loader relocates against stay
 	@for f in $(BASESTAGE)/C/* $(BASESTAGE)/Libs/* \
-	          $(BASESTAGE)/Devs/Networks/* $(BASESTAGE)/Tests/* ; do \
+	          $(BASESTAGE)/Devs/Networks/* $(BASESTAGE)/Tests/* \
+	          $(BASESTAGE)/Classes/Zune/* $(BASESTAGE)/Classes/DataTypes/* \
+	          $(BASESTAGE)/System/Wanderer/Wanderer ; do \
+	    [ -f $$f ] || continue ; \
 	    $(TARGET_STRIP) --strip-debug $$f || exit 1 ; \
 	done
 	@$(CP) $(SRCDIR)/$(CURDIR)/content/S/Startup-Sequence \
@@ -111,18 +169,17 @@ kernel-basevolume-esp32p4-riscv :
 	@if [ "$(BASE_NETTEST)" = "1" ] ; then \
 	    $(ECHO) "SYS:Tests/sana2dhcptest" >> $(BASESTAGE)/S/Startup-Sequence ; \
 	fi
-	@# BASE_NETDIAG=1: a startup that marks each step, keeps going past
-	@# failures and shows the stack's output, the processes and its log,
-	@# for a board without a keyboard
-	@if [ "$(BASE_NETDIAG)" = "1" ] ; then \
-	    printf '%s\n' 'FailAt 21' 'Echo "diag: info"' 'Info' 'Echo "diag: assign list"' 'Assign' 'Echo "diag: makedir"' \
-	        'MakeDir RAM:T RAM:Env' 'Echo "diag: assign"' \
-	        'Assign T: RAM:T' 'Assign ENV: RAM:Env' \
-	        'Echo "diag: start stack"' \
-	        'Run SYS:System/Network/AROSTCP/C/AROSTCP' \
-	        'Echo "diag: wait"' 'Wait 10' 'Echo "diag: dhclient"' 'Run SYS:System/Network/AROSTCP/C/dhclient -d -v net0' 'Wait 20' 'Echo "diag: status"' 'Status' \
-	        'List RAM:T' 'Echo "diag: done"' \
-	        > $(BASESTAGE)/S/Startup-Sequence ; \
+	@# BASE_DIAG=1: the Startup-Sequence with FailAt 21 and every command
+	@# echoed before it runs, then the processes, so a board without a
+	@# keyboard shows on its panel where a boot stops and why
+	@if [ "$(BASE_DIAG)" = "1" ] ; then \
+	    awk 'BEGIN { print "FailAt 21" } \
+	        /^[ \t]*(;|$$)/ { print; next } \
+	        { l = $$0; gsub(/"/, "'"'"'", l); \
+	          print "Echo \"diag: " l "\""; print } \
+	        END { print "Status" }' \
+	        $(BASESTAGE)/S/Startup-Sequence > $(BASESTAGE)/S/ss.diag && \
+	    mv $(BASESTAGE)/S/ss.diag $(BASESTAGE)/S/Startup-Sequence ; \
 	fi
 	@# The marker __dos_IsBootable() searches for, from the build's own
 	@# CPU name so it cannot drift from the target
