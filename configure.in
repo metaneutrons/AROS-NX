@@ -1419,7 +1419,13 @@ case "$target_cpu" in
         if test "$gcc_default_mode" = ""; then
             gcc_default_mode="ilp32d"
         fi
-        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medany"
+        dnl Absolute addressing: on 32 bits lui/addi reach the whole address
+        dnl space, so medlow costs nothing, and unlike medany it needs no
+        dnl local label per PC-relative pair. Without relaxation and without
+        dnl unwind tables (C++ still gets the tables its exceptions need, as
+        dnl -fexceptions implies them) relocatable modules come out at about
+        dnl half the size.
+        riscv_isa_extra="ISA_RISCV_FLAGS                 = -march=$""(GCC_DEFAULT_CPU) -mabi=$""(GCC_DEFAULT_MODE) -mcmodel=medlow -mno-relax -fno-asynchronous-unwind-tables -fno-unwind-tables"
         ;;
 esac
 
