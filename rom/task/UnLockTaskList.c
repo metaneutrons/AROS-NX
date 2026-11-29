@@ -52,28 +52,37 @@
     AROS_LIBFUNC_INIT
 
 #ifdef TASKRES_ENABLE
-    struct TaskListPrivate *taskList, *tltmp;
-    struct Task *thisTask = FindTask(NULL);
+    struct TaskListPrivate *taskList, *tltmp, *found;
 #endif /* TASKRES_ENABLE */
 
     D(bug("[TaskRes] UnLockTaskList: flags = $%lx\n", flags));
 
 #ifdef TASKRES_ENABLE
-    ReleaseSemaphore(&TaskResBase->trb_Sem);
-
+    /*
+     * The handle names the iterator: a task may hold several with the
+     * same flags, nested, and the one to drop is the one passed in. The
+     * semaphore is released only for an iterator that was found, as only
+     * those took it, and only after the iterator is off the list.
+     */
+    found = NULL;
     task_ListLock(TaskResBase);
     ForeachNodeSafe(&TaskResBase->trb_LockedLists, taskList, tltmp)
     {
-        if (((struct Task *)taskList->tlp_Node.ln_Name == thisTask) &&
-            (taskList->tlp_Flags == flags))
+        if (taskList == (struct TaskListPrivate *)tlist)
         {
             D(bug("[TaskRes] UnLockTaskList: Releasing TaskList @ 0x%p\n", taskList));
             Remove(&taskList->tlp_Node);
-            FreeMem(taskList, sizeof(struct TaskListPrivate));
+            found = taskList;
             break;
         }
     }
     task_ListUnlock(TaskResBase);
+
+    if (found)
+    {
+        FreeMem(found, sizeof(struct TaskListPrivate));
+        ReleaseSemaphore(&TaskResBase->trb_Sem);
+    }
 
     /* Purge expired entries from the list... */
     task_CleanList(NULL, TaskResBase);

@@ -58,11 +58,8 @@
     struct TaskListPrivate *taskList = (struct TaskListPrivate *)tlist;
     struct Task *retVal = NULL;
 #ifdef TASKRES_ENABLE
-    ULONG matchFlags = taskList->tlp_Flags & ~LTF_WRITE;
+    ULONG matchFlags = 0;
     ULONG matchState = 0;
-
-    if (flags)
-        matchFlags &= flags;
 #endif /* TASKRES_ENABLE */
 
     D(bug("[TaskRes] NextTaskEntry: tlist @ 0x%p, flags = $%lx\n", tlist, flags));
@@ -70,6 +67,10 @@
 #ifdef TASKRES_ENABLE
     if (taskList)
     {
+        matchFlags = taskList->tlp_Flags & ~LTF_WRITE;
+        if (flags)
+            matchFlags &= flags;
+
         if (matchFlags & LTF_RUNNING)
             matchState |= TS_RUN;
 
