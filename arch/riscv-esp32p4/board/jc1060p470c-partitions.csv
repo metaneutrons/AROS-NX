@@ -1,0 +1,20 @@
+# Guition JC1060P470C (16 MB flash), development layout without OTA.
+#
+# nvs, nvs_key and phy_init stay where the factory table put them, so
+# their contents survive. With no otadata partition the second stage
+# bootloader starts the factory app, which is the AROS core image.
+# arosbsp holds the boot package, arosdisk the flash volume
+# (flashdisk.device); both are types of this port, which the bootloader
+# leaves alone. Everything ends at the 16 MB line, where cache-mapped
+# flash ends.
+#
+# Generate: gen_esp32part.py --flash-size 16MB <this> <out.bin>
+# Write the result at 0x8000.
+#
+# Name,     Type, SubType,  Offset,   Size
+nvs,        data, nvs,      0x9000,   0x6000
+nvs_key,    data, nvs_keys, 0xf000,   0x1000
+phy_init,   data, phy,      0x12000,  0x1000
+factory,    app,  factory,  0x20000,  0x100000
+arosbsp,    0x40, 0x00,     0x120000, 0x400000
+arosdisk,   0x41, 0x00,     0x520000, 0xae0000

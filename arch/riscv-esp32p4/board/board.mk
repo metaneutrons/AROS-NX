@@ -63,11 +63,16 @@ P4_BOARD_FLASH_SIZE := 16MB
 P4_BOARD_REV_MIN := 100
 P4_BOARD_REV_MAX := 199
 P4_BOARD_PARTITION_OFFSET := 0x8000
-P4_BOARD_PKG_LIMIT := 4063232
-P4_BOARD_CORE_LIMIT := 0x800000
-P4_BOARD_FLASHDISK_SIZE_MB := 4
-P4_BOARD_FLASHDISK_SIZE_BYTES := 0x00400000
-P4_BOARD_FLASHDISK_OFFSET := 0xc00000
+P4_BOARD_PKG_LIMIT := 4194304
+P4_BOARD_CORE_LIMIT := 0x100000
+P4_BOARD_FLASHDISK_SIZE_MB := 10.875
+P4_BOARD_FLASHDISK_SIZE_BYTES := 0x00ae0000
+P4_BOARD_FLASHDISK_OFFSET := 0x520000
+# Development layout without OTA (board/jc1060p470c-partitions.csv): core
+# in the 1 MB factory app at 0x20000, package in arosbsp at 0x120000, the
+# volume in arosdisk at 0x520000.
+P4_BOARD_PACKAGE_OFFSET := 0x120000
+P4_BOARD_PARTITION_CSV := $(SRCDIR)/arch/riscv-esp32p4/board/jc1060p470c-partitions.csv
 # The GT911 runs from its own ROM; nothing to install.
 P4_BOARD_TOUCH_FW_FILENAME :=
 # Portable driver in the package (workbench/hidds/gt911), wired up by
@@ -79,7 +84,6 @@ P4_BOARD_PANEL_TABLE := jd9165_init
 # Burst video, as ESP-IDF drives this panel. Non-burst shows the image
 # displaced on this board (2026-10-03); P4_DSI_BURST=0 still selects it.
 P4_DSI_BURST ?= 1
-P4_BOARD_PARTITION_CSV := $(P4_BOARD_DIR)/partition-table.csv
 P4_BOARD_SDKCONFIG := $(P4_BOARD_DIR)/sdkconfig.defaults
 else
 $(error Unsupported ESP32-P4 board '$(P4_BOARD)'; supported: d1001, jc1060p470c-v1, jc1060p470c-v2)

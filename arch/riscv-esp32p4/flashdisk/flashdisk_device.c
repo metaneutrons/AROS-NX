@@ -408,7 +408,7 @@ static int FlashDiskInit(LIBBASETYPEPTR LIBBASE)
     FlashDiskUnit0.sectors                           = 0;
 
     if (__esp32p4_flashdisk_base == 0)
-        bug("[FlashDisk] no arosbsp partition was found;"
+        bug("[FlashDisk] no partition holds the volume;"
             " the device will refuse to open\n");
     else
     {

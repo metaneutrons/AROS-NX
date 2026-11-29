@@ -485,6 +485,7 @@ void kernel_cstart(unsigned long hartid, void *fdt)
 
         if (found > 0)
         {
+#if !defined(P4_FLASHDISK_PART_LABEL)
             /*
              * Publish where the volume is, so flashdisk.device can serve
              * it. Only if it fits: a partition too small for the split
@@ -493,6 +494,7 @@ void kernel_cstart(unsigned long hartid, void *fdt)
              */
             if (P4_FLASHDISK_PART_OFFSET + P4_FLASHDISK_SIZE <= pkg_size)
                 __esp32p4_flashdisk_base = pkg_off + P4_FLASHDISK_PART_OFFSET;
+#endif
 
             /* Nonzero means PSRAM bytes were already copied or placed:
                withhold that window rather than describe it as free. */
@@ -500,6 +502,23 @@ void kernel_cstart(unsigned long hartid, void *fdt)
                 package_claimed_psram =
                     krnP4LoadBSPPackage(pkg_off, pkg_size) != 0;
         }
+
+#if defined(P4_FLASHDISK_PART_LABEL)
+        /*
+         * The volume in a partition of its own. Published only if the
+         * partition holds the whole volume the build made, so the device
+         * never reads past it into whatever follows.
+         */
+        {
+            unsigned long vol_off = 0, vol_size = 0;
+
+            if (krnP4PartitionScan(P4_FLASHDISK_PART_TYPE,
+                                   P4_FLASHDISK_PART_LABEL,
+                                   &vol_off, &vol_size, 1) > 0 &&
+                vol_size >= P4_FLASHDISK_SIZE)
+                __esp32p4_flashdisk_base = vol_off;
+        }
+#endif
 
         if (__esp32p4_psram_size && !__esp32p4_mh_psram &&
             !package_claimed_psram)

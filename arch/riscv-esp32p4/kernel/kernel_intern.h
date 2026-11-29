@@ -426,7 +426,13 @@ void krnP4CacheOn(unsigned long token);
  * prints both sides so a disagreement shows up as a wrong signature rather
  * than as a mystery.
  */
+#if defined(P4_BOARD_FLASHDISK_PART_LABEL)
+/* A board with a partition of its own for the volume (type and label) */
+#define P4_FLASHDISK_PART_TYPE      P4_BOARD_FLASHDISK_PART_TYPE
+#define P4_FLASHDISK_PART_LABEL     P4_BOARD_FLASHDISK_PART_LABEL
+#else
 #define P4_FLASHDISK_PART_OFFSET    P4_BOARD_FLASHDISK_PART_OFFSET
+#endif
 #define P4_FLASHDISK_SIZE           P4_BOARD_FLASHDISK_SIZE
 #define P4_FLASHDISK_PKG_LIMIT      P4_BOARD_PKG_LIMIT
 

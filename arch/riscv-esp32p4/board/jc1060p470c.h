@@ -173,8 +173,14 @@
 #define P4_BOARD_ETH_RXD0_GPIO          29
 #define P4_BOARD_ETH_RXD1_GPIO          30
 
-/* Legacy layout: last four MiB of arosbsp, at physical offset 0xc00000. */
-#define P4_BOARD_FLASHDISK_PART_OFFSET 0x003E0000UL
-#define P4_BOARD_FLASHDISK_SIZE        0x00400000UL
+/*
+ * The flash volume has a partition of its own (jc1060p470c-partitions.csv):
+ * the development layout without OTA, where the core is the factory app
+ * (1 MB), the package has arosbsp (4 MB) and the volume takes the rest of
+ * the 16 MB, 0x520000 to the end.
+ */
+#define P4_BOARD_FLASHDISK_PART_TYPE   0x41
+#define P4_BOARD_FLASHDISK_PART_LABEL  "arosdisk"
+#define P4_BOARD_FLASHDISK_SIZE        0x00AE0000UL
 
 #endif
