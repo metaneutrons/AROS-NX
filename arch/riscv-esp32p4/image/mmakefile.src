@@ -34,24 +34,42 @@ BASE_C := Assign Avail Copy Date Delete Dir Info List MakeDir Mount \
 # The C runtime the C: commands open at run time
 BASE_LIBS := stdc.library stdcio.library posixc.library
 
+# Network drivers, and the test that checks one without a TCP/IP stack
+BASE_NETDEVS := dwmac3.device
+BASE_TESTS    := devices/sana2dhcp/sana2dhcptest
+
 #MM kernel-basevolume-esp32p4-riscv : workbench-c compiler-stdc compiler-stdcio \
-#MM     compiler-posixc
+#MM     compiler-posixc workbench-devs-networks-dwmac3 test-devices-sana2dhcp
 kernel-basevolume-esp32p4-riscv :
 	@$(RM) -r $(BASESTAGE)
-	@$(MKDIR) -p $(BASESTAGE)/C $(BASESTAGE)/S $(BASESTAGE)/Libs $(IMAGEDIR)
+	@$(MKDIR) -p $(BASESTAGE)/C $(BASESTAGE)/S $(BASESTAGE)/Libs \
+	    $(BASESTAGE)/Devs/Networks $(BASESTAGE)/Tests $(IMAGEDIR)
 	@for f in $(BASE_C) ; do \
 	    $(CP) $(AROSDIR)/C/$$f $(BASESTAGE)/C/$$f || exit 1 ; \
 	done
 	@for f in $(BASE_LIBS) ; do \
 	    $(CP) $(AROSDIR)/Libs/$$f $(BASESTAGE)/Libs/$$f || exit 1 ; \
 	done
+	@for f in $(BASE_NETDEVS) ; do \
+	    $(CP) $(AROSDIR)/Devs/Networks/$$f $(BASESTAGE)/Devs/Networks/$$f \
+	        || exit 1 ; \
+	done
+	@for f in $(BASE_TESTS) ; do \
+	    $(CP) $(AROS_TESTS)/$$f $(BASESTAGE)/Tests/ || exit 1 ; \
+	done
 	@# Debug information alone would not fit the volume; the symbols the
 	@# loader relocates against stay
-	@for f in $(BASESTAGE)/C/* $(BASESTAGE)/Libs/* ; do \
+	@for f in $(BASESTAGE)/C/* $(BASESTAGE)/Libs/* \
+	          $(BASESTAGE)/Devs/Networks/* $(BASESTAGE)/Tests/* ; do \
 	    $(TARGET_STRIP) --strip-debug $$f || exit 1 ; \
 	done
 	@$(CP) $(SRCDIR)/$(CURDIR)/content/S/Startup-Sequence \
 	    $(BASESTAGE)/S/Startup-Sequence
+	@# BASE_NETTEST=1: run the SANA-II DHCP test at boot, for a board
+	@# without a keyboard
+	@if [ "$(BASE_NETTEST)" = "1" ] ; then \
+	    $(ECHO) "SYS:Tests/sana2dhcptest" >> $(BASESTAGE)/S/Startup-Sequence ; \
+	fi
 	@# The marker __dos_IsBootable() searches for, from the build's own
 	@# CPU name so it cannot drift from the target
 	@$(ECHO) "AROS boot signature" > $(BASESTAGE)/AROS.boot

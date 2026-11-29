@@ -1,0 +1,12 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros.cfg
+
+USER_LDFLAGS := -static
+
+#MM test-devices-sana2dhcp : includes linklibs
+
+%build_progs mmake=test-devices-sana2dhcp \
+    files=sana2dhcptest targetdir=$(AROS_TESTS)/devices/sana2dhcp
+
+%common
