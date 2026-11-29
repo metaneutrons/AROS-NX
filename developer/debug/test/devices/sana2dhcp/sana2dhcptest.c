@@ -313,6 +313,30 @@ int main(void)
         Printf("no DHCPOFFER within %lu s (%lu other IPv4 frames)\n",
                timeout, frames);
 
+    /*
+     * One full-size frame, for the transmit path's fifo handling: 1500
+     * bytes of payload under the local experimental Ethertype, broadcast.
+     * Whether it arrived is for the other end to say.
+     */
+    {
+        static UBYTE big[1500];
+        ULONG i;
+
+        for (i = 0; i < sizeof(big); i++)
+            big[i] = (UBYTE)i;
+        memset(ctl->ios2_DstAddr, 0xff, ETH_ALEN);
+        ctl->ios2_Req.io_Command = S2_BROADCAST;
+        ctl->ios2_Req.io_Flags = 0;
+        ctl->ios2_PacketType = 0x88b5;
+        ctl->ios2_Data = big;
+        ctl->ios2_DataLength = sizeof(big);
+        if (DoIO((struct IORequest *)ctl))
+            Printf("full-size frame failed: %ld/%ld\n",
+                   (LONG)ctl->ios2_Req.io_Error, (LONG)ctl->ios2_WireError);
+        else
+            Printf("full-size frame sent (1514 bytes, type 88b5)\n");
+    }
+
     if (!done)
     {
         if (!CheckIO((struct IORequest *)rd))
