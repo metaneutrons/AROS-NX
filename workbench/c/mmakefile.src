@@ -84,6 +84,11 @@ USER_INCLUDES    := -I$(OBJDIR)
 USER_CPPFLAGS    := -DADATE="\"$(shell date "+%d.%m.%Y")\""
 USER_CFLAGS      := -noposixc
 
+ifeq ($(AROS_TARGET_ARCH),esp32p4)
+USER_INCLUDES    += -I$(SRCDIR)/arch/riscv-esp32p4/network
+USER_CPPFLAGS    += -DP4_WIFI_PLANNED_REBOOT
+endif
+
 #MM- workbench : workbench-c
 #MM- workbench-quick : workbench-c-quick
 
