@@ -1,5 +1,6 @@
 /* Copyright (C) 2026, The AROS Development Team. All rights reserved. */
 #include "hosted_tx.h"
+#include "hosted_hci.h"
 
 #include "hosted_wire.h"
 
@@ -53,9 +54,19 @@ static int valid_frame(const uint8_t *buffer, size_t wire_size,
 
     if (!p4_hosted_decode(buffer, wire_size, checksum_enabled, &frame) ||
         frame.wire_size != wire_size || frame.interface_number != 0 ||
-        frame.flags != 0 || frame.throttle != 0 || frame.packet_type != 0 ||
+        frame.flags != 0 || frame.throttle != 0 ||
         frame.sequence != 0 || buffer[4] != P4_HOSTED_HEADER_SIZE ||
         buffer[5] != 0)
+        return 0;
+
+    /* Host to C6, HCI carries its H4 type in the header packet-type byte
+     * and the HCI packet without that byte as payload. */
+    if (frame.interface_type == P4_HOSTED_HCI)
+        return (frame.packet_type == P4_HOSTED_H4_COMMAND ||
+                frame.packet_type == P4_HOSTED_H4_ACL ||
+                frame.packet_type == P4_HOSTED_H4_ISO) &&
+               frame.payload_size != 0u;
+    if (frame.packet_type != 0)
         return 0;
 
     return frame.interface_type == P4_HOSTED_STA ||

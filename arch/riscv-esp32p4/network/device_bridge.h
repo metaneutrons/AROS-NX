@@ -148,6 +148,22 @@ struct p4_wifi_scan_result {
  * device registers its permanent unit once and keeps it across last Close;
  * detach is not a CloseDevice hook and may wait outside Forbid. ready can also
  * run synchronously in attach's caller: metadata only, nonblocking. */
+/* Optional Bluetooth HCI client of the same radio process, independent of
+ * the Wi-Fi client and of association. Same rules as the Wi-Fi callbacks:
+ * owner task context, serialized by client_lock, never attach/detach from a
+ * callback, no retained pointers. service may call hci_send. packet receives
+ * one complete H4 packet, type byte first, and has no return value: a client
+ * without room drops and counts. ready means the C6 transport is up; the
+ * controller state is unknown and the client starts with HCI_Reset. stopped
+ * means the transport went away (radio ended or C6 maintenance); a later
+ * ready is a fresh controller. */
+struct p4_hci_callbacks {
+    void (*service)(APTR client, struct P4WifiBase *radio);
+    void (*packet)(APTR client, const UBYTE *packet, ULONG length);
+    void (*ready)(APTR client);
+    void (*stopped)(APTR client);
+};
+
 struct p4_wifi_device_callbacks {
     void (*service)(APTR client, struct P4WifiBase *radio);
     /* TRUE means consumed or deliberately dropped (no reader/filter/full).

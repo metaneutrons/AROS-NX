@@ -86,6 +86,7 @@ int p4_hosted_rx_start(struct p4_hosted_rx *state, uint32_t generation)
     if (!p4_hosted_inbox_init(&state->inbox, generation)) return 0;
     if (!p4_hosted_reassembly_start(&state->assembly, generation)) return 0;
     if (!p4_hosted_frames_init(&state->frames, generation)) return 0;
+    p4_hosted_hci_reset(&state->hci);
     state->generation = generation;
     state->initialized = 1u;
     state->poisoned = 0u;
@@ -107,6 +108,7 @@ int p4_hosted_rx_invalidate(struct p4_hosted_rx *state,
         (void)p4_hosted_reassembly_abort(&state->assembly, generation);
         (void)p4_hosted_inbox_invalidate(&state->inbox, generation);
         (void)p4_hosted_frames_invalidate(&state->frames, generation);
+        p4_hosted_hci_reset(&state->hci);
         state->poisoned = 1u;
         matched = 1;
     }
@@ -216,6 +218,20 @@ static int rx_batch(struct p4_hosted_rx *state, struct p4_hosted_fifo *fifo,
             offset += frame.wire_size;
             continue;
         }
+        if (frame.interface_type == P4_HOSTED_HCI) {
+            /* One complete H4 packet per frame; the C6 never fragments HCI
+             * and sets no header packet type in this direction. */
+            if (frame.interface_number != 0u || frame.flags != 0u ||
+                frame.throttle != 0u)
+                goto malformed;
+            if (p4_hosted_hci_push(&state->hci, frame.payload,
+                                   frame.payload_size))
+                ++result->hci_packets;
+            else
+                ++result->hci_dropped;
+            offset += frame.wire_size;
+            continue;
+        }
         assembled = p4_hosted_reassembly_feed(&state->assembly, generation,
                                                &frame);
         if (assembled == P4_HOSTED_REASSEMBLY_PARTIAL) {
@@ -302,6 +318,7 @@ int p4_hosted_rx_take_open(struct p4_hosted_rx *state,
     result->error = P4_HOSTED_RX_OK;
     result->batches = result->messages = result->frames =
         result->partial = 0u;
+    result->hci_packets = result->hci_dropped = 0u;
     result->logical_bytes = opened->serial_suffix_bytes;
     result->start_throttle_events = opened->start_throttle_count;
     result->stop_throttle_events = opened->stop_throttle_count;
@@ -362,6 +379,7 @@ int p4_hosted_rx_poll(struct p4_hosted_rx *state,
     result->error = P4_HOSTED_RX_OK;
     result->batches = result->messages = result->frames =
         result->partial = 0u;
+    result->hci_packets = result->hci_dropped = 0u;
     result->logical_bytes = 0u;
     result->start_throttle_events = result->stop_throttle_events = 0u;
     rx_result_state(state, generation, result);

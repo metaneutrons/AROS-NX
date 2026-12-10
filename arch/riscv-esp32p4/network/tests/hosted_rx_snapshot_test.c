@@ -13,7 +13,7 @@ struct fixture {
     uint32_t status;
     uint32_t length;
     uint32_t clear_mask;
-    uint8_t frame[512];
+    uint8_t frame[2048];
     size_t frame_size;
     unsigned snapshot_calls;
     unsigned word_calls;
@@ -456,11 +456,80 @@ static int test_open_throttle_handoff(void)
     return 1;
 }
 
+/* HCI/0 frames go to their own queue, packed back to back as the C6 sends
+ * them. More than the queue holds, or an unknown H4 type, is dropped and
+ * counted; the transport and the Ethernet frame in the same batch survive. */
+static int test_hci_batch(void)
+{
+    struct fixture fixture;
+    struct p4_hosted_rx rx = {0};
+    struct p4_hosted_fifo fifo = {0};
+    struct p4_hosted_rx_result result = {0};
+    uint8_t buffer[2048];
+    uint8_t event[4] = {P4_HOSTED_H4_EVENT, 0x0e, 0x01, 0x00};
+    uint8_t bogus[2] = {0x09, 0x00};
+    uint8_t out[P4_HOSTED_HCI_PACKET_MAX];
+    struct p4_hosted_frame frame;
+    size_t written, out_size = 0u;
+    unsigned index;
+    struct p4_hosted_rx_ops ops = {
+        &fixture, session_ok, budget_ok, read_word, write_word, read_fifo,
+        read_status_length
+    };
+
+    CHECK(prepare(&fixture, &rx, &fifo));
+    for (index = 0u; index < 41u; ++index) {
+        memset(&frame, 0, sizeof(frame));
+        frame.interface_type = P4_HOSTED_HCI;
+        event[3] = (uint8_t)index;
+        frame.payload = index == 40u ? bogus : event;
+        frame.payload_size = index == 40u ? sizeof(bogus) : sizeof(event);
+        CHECK(p4_hosted_encode(fixture.frame + fixture.frame_size,
+                               sizeof(fixture.frame) - fixture.frame_size, 0u,
+                               &frame, &written));
+        fixture.frame_size += written;
+    }
+    fixture.status = P4_HOSTED_OPEN_INT_PACKET;
+    fixture.length = (uint32_t)fixture.frame_size;
+    CHECK(p4_hosted_rx_poll(&rx, &fifo, fixture.generation, &ops, 0u,
+                            buffer, sizeof(buffer), &result));
+    CHECK(result.error == P4_HOSTED_RX_OK && rx.poisoned == 0u);
+    CHECK(result.frames == 1u && rx.frames.count == 1u);
+    CHECK(result.hci_packets == P4_HOSTED_HCI_QUEUE_CAPACITY);
+    CHECK(result.hci_dropped == 41u - P4_HOSTED_HCI_QUEUE_CAPACITY);
+    CHECK(rx.hci.dropped_full == 40u - P4_HOSTED_HCI_QUEUE_CAPACITY);
+    CHECK(rx.hci.dropped_invalid == 1u);
+    CHECK(p4_hosted_hci_pop(&rx.hci, out, sizeof(out), &out_size));
+    CHECK(out_size == sizeof(event) && out[0] == P4_HOSTED_H4_EVENT &&
+          out[3] == 0u);
+    CHECK(p4_hosted_hci_pop(&rx.hci, out, sizeof(out), &out_size));
+    CHECK(out[3] == 1u && rx.hci.count == P4_HOSTED_HCI_QUEUE_CAPACITY - 2u);
+    /* Too small an output keeps the packet queued. */
+    CHECK(!p4_hosted_hci_pop(&rx.hci, out, 3u, &out_size));
+    CHECK(rx.hci.count == P4_HOSTED_HCI_QUEUE_CAPACITY - 2u);
+
+    /* An HCI frame on another interface number is a protocol error. */
+    CHECK(prepare(&fixture, &rx, &fifo));
+    memset(&frame, 0, sizeof(frame));
+    frame.interface_type = P4_HOSTED_HCI;
+    frame.interface_number = 1u;
+    frame.payload = event;
+    frame.payload_size = sizeof(event);
+    CHECK(p4_hosted_encode(fixture.frame, sizeof(fixture.frame), 0u,
+                           &frame, &fixture.frame_size));
+    fixture.status = P4_HOSTED_OPEN_INT_PACKET;
+    fixture.length = (uint32_t)fixture.frame_size;
+    CHECK(!p4_hosted_rx_poll(&rx, &fifo, fixture.generation, &ops, 0u,
+                             buffer, sizeof(buffer), &result));
+    CHECK(result.error == P4_HOSTED_RX_PROTOCOL);
+    return 1;
+}
+
 int main(void)
 {
     if (!test_combined_snapshot_and_recheck() || !test_legacy_word_order() ||
         !test_invalid_snapshot_fails_closed() ||
-        !test_open_throttle_handoff())
+        !test_open_throttle_handoff() || !test_hci_batch())
         return 1;
     puts("hosted_rx_snapshot_test: ok");
     return 0;

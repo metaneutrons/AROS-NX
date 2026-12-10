@@ -17,6 +17,7 @@ cc -std=c99 -Wall -Wextra -Werror -pedantic \
     "$network_dir/hosted_epoch_reassembly.c" \
     "$network_dir/hosted_inbox.c" \
     "$network_dir/hosted_frames.c" \
+    "$network_dir/hosted_hci.c" \
     "$network_dir/hosted_fifo.c" \
     "$network_dir/sdio_commands.c" \
     "$network_dir/hosted_tx.c" \

@@ -780,6 +780,19 @@ static int owner_drain(struct p4_hosted_owner *owner,
             return -1;
         ++result->frames;
     }
+
+    while (owner->rx.hci.count != 0u) {
+        size_t packet_size = 0u;
+        if (!p4_hosted_hci_pop(&owner->rx.hci, owner->hci_packet,
+                               sizeof(owner->hci_packet), &packet_size))
+            return 0;
+        *worked = 1u;
+        ok = ops->dispatch_hci ?
+            ops->dispatch_hci(ops->context, owner->hci_packet, packet_size) : 1;
+        wipe_bytes(owner->hci_packet, sizeof(owner->hci_packet));
+        if (ok != 1)
+            return -1;
+    }
     return 1;
 }
 
@@ -863,7 +876,7 @@ static int poll_one_acquisition(struct p4_hosted_owner *owner,
     owner_update_partial(owner, poll_started_us,
                          owner->rx_result.messages);
     if (owner->rx_result.batches != 0u || owner->rx_result.messages != 0u ||
-        owner->rx_result.frames != 0u)
+        owner->rx_result.frames != 0u || owner->rx_result.hci_packets != 0u)
         *worked = 1u;
 
     if (!drain_or_retire(owner, fifo, ops, generation, result, worked)) {

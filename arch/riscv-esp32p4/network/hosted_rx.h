@@ -5,6 +5,7 @@
 #include "hosted_epoch_reassembly.h"
 #include "hosted_inbox.h"
 #include "hosted_frames.h"
+#include "hosted_hci.h"
 
 enum p4_hosted_rx_error {
     P4_HOSTED_RX_OK = 0,
@@ -45,6 +46,9 @@ struct p4_hosted_rx {
      * owner must schedule a bounded immediate poll while recheck is set. */
     unsigned recheck, throttled;
     uint32_t start_throttle_count, stop_throttle_count;
+    /* HCI/0 packets for a Bluetooth client. Reset with each start and
+     * invalidation; overflow drops packets, see hosted_hci.h. */
+    struct p4_hosted_hci_queue hci;
 };
 /* RX state is about27KB, not suitable for an8KB worker stack. Allocate the
  * persistent state,4KB inbox-pop item and1518-byte Ethernet-pop buffer outside
@@ -54,6 +58,9 @@ struct p4_hosted_rx {
 struct p4_hosted_rx_result {
     enum p4_hosted_rx_error error;
     unsigned batches, messages, frames, partial;
+    /* HCI packets queued or dropped in this poll; they do not count as
+     * frames or messages. */
+    unsigned hci_packets, hci_dropped;
     uint32_t logical_bytes;
     unsigned recheck_pending, throttled;
     unsigned start_throttle_events, stop_throttle_events;

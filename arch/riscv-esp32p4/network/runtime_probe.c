@@ -220,7 +220,68 @@ static void wifi_device_detach(struct P4WifiBase *base, APTR client)
     ReleaseSemaphore(&base->client_lock);
 }
 
+static BOOL wifi_hci_transport_up(const struct P4WifiBase *base)
+{
+    return base->ready && base->runtime && base->owner_task &&
+           (base->maintenance_state == P4_WIFI_MAINT_IDLE ||
+            base->maintenance_state == P4_WIFI_MAINT_RELEASED);
+}
+
+/* Caller holds client_lock. */
+static void wifi_hci_ready(struct P4WifiBase *base)
+{
+    if (base->hci_client && base->hci_callbacks)
+        base->hci_callbacks->ready(base->hci_client);
+}
+
+/* Caller holds client_lock. */
+static void wifi_hci_stopped(struct P4WifiBase *base)
+{
+    if (base->hci_client && base->hci_callbacks)
+        base->hci_callbacks->stopped(base->hci_client);
+}
+
+static BOOL wifi_device_hci_attach(struct P4WifiBase *base, APTR client,
+                                   const struct p4_hci_callbacks *callbacks)
+{
+    BOOL accepted = FALSE;
+    if (!base || !client || !callbacks || !callbacks->service ||
+        !callbacks->packet || !callbacks->ready || !callbacks->stopped)
+        return FALSE;
+    /* Waits for an owner callback to finish; callbacks never attach, so
+     * this cannot be re-entered from the owner. */
+    ObtainSemaphore(&base->client_lock);
+    if (!base->hci_client) {
+        if (wifi_hci_transport_up(base)) {
+            base->hci_client = client;
+            base->hci_callbacks = callbacks;
+            callbacks->ready(client);
+            accepted = TRUE;
+        } else if (!base->owner_finished) {
+            /* Registered now; ready or stopped follows from the owner. */
+            base->hci_client = client;
+            base->hci_callbacks = callbacks;
+            accepted = TRUE;
+        }
+    }
+    ReleaseSemaphore(&base->client_lock);
+    return accepted;
+}
+
+static void wifi_device_hci_detach(struct P4WifiBase *base, APTR client)
+{
+    if (!base || !client) return;
+    ObtainSemaphore(&base->client_lock);
+    if (base->hci_client == client) {
+        base->hci_client = NULL;
+        base->hci_callbacks = NULL;
+    }
+    ReleaseSemaphore(&base->client_lock);
+}
+
 static BOOL wifi_device_send(struct P4WifiBase *, const UBYTE *, ULONG);
+static BOOL wifi_device_hci_send(struct P4WifiBase *, UBYTE, const UBYTE *,
+                                 ULONG);
 static BOOL wifi_device_associate(struct P4WifiBase *,
     const struct p4_wifi_association_target *,
     const struct p4_wifi_association_cancel *);
@@ -1099,6 +1160,55 @@ static BOOL wifi_device_send(struct P4WifiBase *base,
     }
     return sent ? TRUE : FALSE;
 }
+
+static BOOL wifi_device_hci_send(struct P4WifiBase *base, UBYTE h4_type,
+                                 const UBYTE *body, ULONG length)
+{
+    struct wifi_device_runtime *runtime;
+    struct p4_hosted_frame frame;
+    size_t written = 0;
+    int sent = 0;
+    if (!base || !wifi_hci_transport_up(base) ||
+        base->owner_task != FindTask(NULL) || !body || length == 0 ||
+        length > P4_HOSTED_FRAME_MAX - P4_HOSTED_HEADER_SIZE ||
+        (h4_type != P4_HOSTED_H4_COMMAND && h4_type != P4_HOSTED_H4_ACL &&
+         h4_type != P4_HOSTED_H4_ISO))
+        return FALSE;
+    runtime = base->runtime;
+    /* An RPC exchange owns the transport until its reply; try again later. */
+    if (!runtime->servicing || runtime->scanning ||
+        runtime->owner->poisoned || runtime->fifo->poisoned ||
+        runtime->owner->pending_active)
+        return FALSE;
+    p4host_zero(&frame, sizeof(frame));
+    frame.interface_type = P4_HOSTED_HCI;
+    frame.packet_type = h4_type;
+    frame.payload = body;
+    frame.payload_size = length;
+    if (!p4_hosted_encode(runtime->owner->wire,
+            sizeof(runtime->owner->wire), runtime->checksum, &frame, &written))
+        return FALSE;
+    if (wifi_owner_acquire(runtime->context, P4_HOSTED_OWNER_MAX_ACQUIRE_US)) {
+        if (wifi_owner_budget(runtime->context, P4_HOSTED_OWNER_MAX_SLICE_US)) {
+            p4host_zero(&runtime->control->frame_tx,
+                        sizeof(runtime->control->frame_tx));
+            sent = p4_hosted_tx_send(runtime->fifo,
+                runtime->context->generation, runtime->tx,
+                runtime->owner->wire, sizeof(runtime->owner->wire), written,
+                runtime->checksum, &runtime->control->frame_tx);
+        }
+        wifi_owner_release(runtime->context);
+    }
+    p4host_zero(runtime->owner->wire, sizeof(runtime->owner->wire));
+    if (runtime->fifo->poisoned) {
+        const struct p4_hosted_tx_result *result = &runtime->control->frame_tx;
+        bug("[WiFi] terminal HCI TX error=%u stage=%u polls=%u\n",
+            (unsigned)result->error, (unsigned)result->stage, result->polls);
+        p4_hosted_owner_cancel(runtime->owner, runtime->fifo,
+                               runtime->context->generation);
+    }
+    return sent ? TRUE : FALSE;
+}
 struct wifi_owner_storage {
     struct p4_hosted_owner owner;
     struct wifi_owner_control control;
@@ -1289,6 +1399,19 @@ static int wifi_owner_event(void *opaque,
      * cause the owner's existing dispatch-failure retirement. */
     ++context->owner_events;
     context->owner_last_event = item->msg_id;
+    return 1;
+}
+
+/* Packets without an attached, ready HCI client are dropped: a host stack
+ * starts every session with HCI_Reset and needs nothing older. */
+static int wifi_owner_hci(void *opaque, const uint8_t *bytes, size_t size)
+{
+    struct P4WifiBase *base = wifi_resource_base;
+    (void)opaque;
+    ObtainSemaphore(&base->client_lock);
+    if (wifi_hci_transport_up(base) && base->hci_client && base->hci_callbacks)
+        base->hci_callbacks->packet(base->hci_client, bytes, (ULONG)size);
+    ReleaseSemaphore(&base->client_lock);
     return 1;
 }
 
@@ -3148,6 +3271,7 @@ int p4_wifi_owner_ota_finish(struct P4WifiBase *base, uint32_t token,
         base->maintenance_state = P4_WIFI_MAINT_RELEASED;
         if (base->client && base->callbacks)
             base->callbacks->ready(base->client, base->mac);
+        wifi_hci_ready(base);
         if (!wifi_owner_remaining(context, started, timeout_us) ||
             !wifi_owner_remaining(context, base->maintenance_started,
                                   P4_WIFI_MAINT_LEASE_US)) goto failed;
@@ -4077,6 +4201,7 @@ static int wifi_maintenance_service(struct P4WifiBase *base,
         p4host_zero(&base->observed_ap, sizeof(base->observed_ap));
         if (base->client && base->callbacks)
             base->callbacks->stopped(base->client);
+        wifi_hci_stopped(base);
         if (remaining > 8000000UL) remaining = 8000000UL;
         if (!wifi_owner_request(context, runtime->owner, runtime->control,
             runtime->fifo, runtime->checksum, 281u, remaining)) goto failed;
@@ -4105,6 +4230,7 @@ static int wifi_maintenance_service(struct P4WifiBase *base,
         base->maintenance_state = P4_WIFI_MAINT_RELEASED;
         if (base->client && base->callbacks)
             base->callbacks->ready(base->client, base->mac);
+        wifi_hci_ready(base);
         return 1;
     }
 failed:
@@ -4170,6 +4296,7 @@ static void wifi_owner_service(struct wifi_probe_context *context,
     control->ops.stopping = wifi_owner_stopping;
     control->ops.dispatch_event = wifi_owner_event;
     control->ops.dispatch_frame = wifi_owner_frame;
+    control->ops.dispatch_hci = wifi_owner_hci;
     control->ops.rx = &control->rx_ops;
     control->ops.tx = tx_ops;
     /* Budget the largest FIFO read conservatively at one bit per clock,
@@ -4233,6 +4360,7 @@ static void wifi_owner_service(struct wifi_probe_context *context,
             base->ready = TRUE;
             if (base->client && base->callbacks)
                 base->callbacks->ready(base->client, base->mac);
+            wifi_hci_ready(base);
             ReleaseSemaphore(&base->client_lock);
             /* Identity/status only. No SSID, passwords or peer payload logs. */
             bug("[WiFi] owner ready CPU=%u MAC=%02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -4251,6 +4379,12 @@ static void wifi_owner_service(struct wifi_probe_context *context,
 #endif
                     runtime.servicing = TRUE;
                     base->callbacks->service(base->client, base);
+                    runtime.servicing = FALSE;
+                }
+                if (maintenance == 1 && base->hci_client &&
+                    base->hci_callbacks) {
+                    runtime.servicing = TRUE;
+                    base->hci_callbacks->service(base->hci_client, base);
                     runtime.servicing = FALSE;
                 }
                 /* Pending fragmented RX must drain before Stop admission.
@@ -4340,6 +4474,7 @@ static void wifi_owner_service(struct wifi_probe_context *context,
     base->owner_task = NULL;
     if (base->client && base->callbacks)
         base->callbacks->stopped(base->client);
+    wifi_hci_stopped(base);
     ReleaseSemaphore(&base->client_lock);
     ObtainSemaphore(&wifi_work_lock);
     wifi_work_task = NULL;
@@ -4426,6 +4561,13 @@ static BOOL wifi_device_send(struct P4WifiBase *base,
                              const UBYTE *bytes, ULONG size)
 {
     (void)base; (void)bytes; (void)size;
+    return FALSE;
+}
+
+static BOOL wifi_device_hci_send(struct P4WifiBase *base, UBYTE h4_type,
+                                 const UBYTE *body, ULONG length)
+{
+    (void)base; (void)h4_type; (void)body; (void)length;
     return FALSE;
 }
 static ULONG wifi_maintenance_request(struct P4WifiBase *base)
@@ -5071,6 +5213,8 @@ static void wifi_owner_finished(void)
     base->owner_finished = TRUE;
     if (!base->ready && base->client && base->callbacks)
         base->callbacks->stopped(base->client);
+    if (!base->ready)
+        wifi_hci_stopped(base);
     ReleaseSemaphore(&base->client_lock);
 }
 
@@ -5187,6 +5331,11 @@ static int P4Wifi_Init(LIBBASETYPEPTR P4WifiBase)
 #endif
     P4WifiBase->client = NULL;
     P4WifiBase->callbacks = NULL;
+    P4WifiBase->hci_attach = wifi_device_hci_attach;
+    P4WifiBase->hci_detach = wifi_device_hci_detach;
+    P4WifiBase->hci_send = wifi_device_hci_send;
+    P4WifiBase->hci_client = NULL;
+    P4WifiBase->hci_callbacks = NULL;
     P4WifiBase->ready = FALSE;
     P4WifiBase->owner_finished = FALSE;
     P4WifiBase->runtime = NULL;

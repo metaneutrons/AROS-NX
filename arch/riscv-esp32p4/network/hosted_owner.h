@@ -49,6 +49,10 @@ struct p4_hosted_owner_ops {
     int (*dispatch_event)(void *context,
                           const struct p4_hosted_inbox_item *item);
     int (*dispatch_frame)(void *context, const uint8_t *bytes, size_t size);
+    /* Optional. One complete H4 packet (type byte first) from HCI/0. NULL
+     * discards HCI packets. Return exactly 1; anything else retires the
+     * owner like a failed frame dispatch. */
+    int (*dispatch_hci)(void *context, const uint8_t *bytes, size_t size);
     /* Existing adapters; owner wraps their session/deadline checks so every
      * operation also observes the owner deadline and current acquisition. */
     const struct p4_hosted_rx_ops *rx;
@@ -91,6 +95,7 @@ struct p4_hosted_owner {
     uint8_t request[P4_HOSTED_PENDING_MAX_REQUEST_SIZE];
     uint8_t wire[P4_HOSTED_PENDING_BUFFER_MAX];
     uint8_t frame[P4_HOSTED_ETHERNET_FRAME_MAX];
+    uint8_t hci_packet[P4_HOSTED_HCI_PACKET_MAX];
     uint32_t generation;
     uint32_t partial_started_us;
     uint32_t pending_uid;

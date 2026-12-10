@@ -17,6 +17,7 @@ cc -std=c99 -Wall -Wextra -Werror -Wmissing-field-initializers -pedantic \
     "$network_dir/hosted_epoch_reassembly.c" \
     "$network_dir/hosted_inbox.c" \
     "$network_dir/hosted_frames.c" \
+    "$network_dir/hosted_hci.c" \
     "$network_dir/hosted_wire.c" \
     "$network_dir/hosted_rpc.c" \
     "$network_dir/hosted_serial.c" \

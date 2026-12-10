@@ -72,7 +72,25 @@ struct P4WifiBase
      * may attach before ready and receives ready once the owner publishes
      * its MAC, or stopped when the process ends. */
     BOOL owner_finished;
+    /* Optional appended Bluetooth HCI hooks, present when bridge_size covers
+     * hci_send. hci_attach/hci_detach as attach/detach, for one HCI client.
+     * hci_send is owner-service-only: h4_type is 0x01 command, 0x02 ACL or
+     * 0x05 ISO, body the HCI packet without the type byte. It returns FALSE
+     * without sending when the transport cannot take the packet now; the
+     * client keeps it and retries in a later service call. */
+    BOOL (*hci_attach)(struct P4WifiBase *, APTR,
+                       const struct p4_hci_callbacks *);
+    void (*hci_detach)(struct P4WifiBase *, APTR);
+    BOOL (*hci_send)(struct P4WifiBase *, UBYTE h4_type,
+                     const UBYTE *body, ULONG length);
+    /* Resource-private, under client_lock. */
+    APTR hci_client;
+    const struct p4_hci_callbacks *hci_callbacks;
 };
+
+/* Size a bridge must have for the client to use the HCI hooks. */
+#define P4_WIFI_HCI_BRIDGE_SIZE \
+    (offsetof(struct P4WifiBase, hci_send) + sizeof(void *))
 
 /* Size of the ABI12 prefix available before the optional data-path hooks. */
 #define P4_WIFI_ABI12_PREFIX_SIZE offsetof(struct P4WifiBase, notify_work)
