@@ -320,14 +320,14 @@ int krnP4ConfirmOtaRecord(unsigned long address, const void *before, const void 
         krnP4RunningFlashOffset() == ~0UL)
         return P4_OTA_RETRY;
     irq = p4_irq_mask();
-    if (krnP4ParkPeer())
+    if (krnP4ParkOthers())
     {
         memcpy(ota_before, before, sizeof(ota_before));
         memcpy(ota_after, after, sizeof(ota_after));
         if (!krnP4ABFailed() && !krnP4ABExpired(krnTimerCount()))
             result = krnP4CallOnStack(ota_write, address,
                                       ota_stack + sizeof(ota_stack) / sizeof(*ota_stack));
-        krnP4ReleasePeer();
+        krnP4UnparkOthers();
     }
     p4_irq_unmask(irq);
     return result;

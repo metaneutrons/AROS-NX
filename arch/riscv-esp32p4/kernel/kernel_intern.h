@@ -359,8 +359,6 @@ void krnP4ABFail(const char *reason);
 int krnP4ABFailed(void);
 int krnP4ABConfirm(void);
 int krnP4ABExpired(uint64_t now);
-int krnP4ParkPeer(void);
-void krnP4ReleasePeer(void);
 enum P4OtaConfirmResult
 {
     P4_OTA_RETRY,    /* Failed before attempting to erase the record. */
@@ -437,6 +435,15 @@ void krnP4ConsoleBlocking(void);
 /* The platform under riscv-native (kernel_native.c) */
 void krnP4PlatformHooks(void);
 unsigned long krnP4LockTake(volatile ULONG *lock);
+/*
+ * Park the other hart in SRAM with its interrupts masked, for a window in
+ * which the caches are off. Returns 1 when it is parked or not running,
+ * 0 when it did not answer within a second. A hart that waits on a
+ * krnP4LockTake() lock serves a park request meanwhile.
+ */
+int  krnP4ParkOthers(void);
+void krnP4UnparkOthers(void);
+void krnP4ParkServe(void);
 void krnP4LockRelease(volatile ULONG *lock, unsigned long state);
 void krnP4PutC(char c);
 void krnP4PutStr(const char *s);

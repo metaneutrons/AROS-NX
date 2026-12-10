@@ -43,6 +43,10 @@ extern char __p4_smp_entry[], __p4_smp_entry_end[];
 /* Work for a hart, raised with its inter-hart interrupt, besides
    riscv-native's own (which riscv-native keeps itself) */
 #define P4_IPI_TICK             (1UL << 0)
+#define P4_IPI_PARK             (1UL << 1)
+
+/* How long krnP4ParkOthers() waits for the other hart to park */
+#define P4_SMP_PARK_CYCLES      360000000UL     /* 1 s at 360 MHz */
 
 /*
  * Hart 1's trap stack, in internal SRAM. riscv-native gives a secondary
@@ -59,12 +63,21 @@ volatile ULONG __p4_smp_boot[3];
 P4_SRAMDATA volatile ULONG __p4_ipi_work[P4_HARTS];
 P4_SRAMDATA volatile ULONG __p4_harts_online = 1;
 
-#ifdef P4_FLASH_LAYOUT_AB
-#define P4_IPI_PARK (1UL << 1)
-static P4_SRAMDATA volatile ULONG park_request, park_ack;
-#endif
+/* A per-window token encodes one plus the owner in its lowest two bits.
+   A late acknowledgement cannot authorize a different cache-off window. */
+static P4_SRAMDATA ULONG park_sequence;
+static P4_SRAMDATA volatile ULONG __p4_park_request;
+static P4_SRAMDATA volatile ULONG __p4_park_ack;
 /* The device line each hart is handling, for RVI_ExternalIRQ */
 static ULONG p4_irq_line[P4_HARTS];
+
+P4_ALWAYS_INLINE unsigned long cycles(void)
+{
+    unsigned long n;
+
+    asm volatile("csrr %0, mcycle" : "=r"(n));
+    return n;
+}
 
 P4_ALWAYS_INLINE unsigned int p4_hart(void)
 {
@@ -88,51 +101,75 @@ P4_SRAMCODE static void p4_IPISend(unsigned int hart, ULONG work)
     p4_w32(P4_SMP_IPI_FROM(hart), 1);
 }
 
-#ifdef P4_FLASH_LAYOUT_AB
-/* The confirmation writer is called once on hart 0. */
-static P4_SRAMCODE void park_peer(void)
+/*
+ * Wait in SRAM, on the trap stack, with interrupts masked, until the other
+ * hart has its cache-off window behind it. The branch predictor is switched
+ * off meanwhile, as krnP4CacheOff() does on the hart that owns the window,
+ * so nothing fetches speculatively from flash.
+ */
+P4_SRAMCODE static void park_here(ULONG request)
 {
-    const unsigned long mask = (1UL << 4) | (1UL << 5) | (1UL << 12);
     unsigned long predictor;
 
     asm volatile("csrr %0, 0x7c1" : "=r"(predictor));
-    asm volatile("csrc 0x7c1, %0" :: "r"(mask) : "memory");
-    __atomic_store_n(&park_ack, 1, __ATOMIC_RELEASE);
-    while (__atomic_load_n(&park_request, __ATOMIC_ACQUIRE))
+    asm volatile("csrc 0x7c1, %0" :: "r"((1UL << 4) | (1UL << 5) | (1UL << 12)));
+    __atomic_store_n(&__p4_park_ack, request, __ATOMIC_RELEASE);
+    fence();
+    while (__atomic_load_n(&__p4_park_request, __ATOMIC_ACQUIRE) == request)
         ;
-    asm volatile("csrs 0x7c1, %0" :: "r"(predictor & mask) : "memory");
+    asm volatile("csrs 0x7c1, %0" ::
+                 "r"(predictor & ((1UL << 4) | (1UL << 5) | (1UL << 12))));
     asm volatile("fence.i" ::: "memory");
-    __atomic_store_n(&park_ack, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&__p4_park_ack, 0, __ATOMIC_RELEASE);
 }
 
-int krnP4ParkPeer(void)
+/*
+ * Before a cache-off window: the other hart, if it runs, waits in SRAM.
+ * Callers serialize windows with the flash lock and mask local interrupts.
+ * If the peer does not answer in time, keep the cache enabled.
+ */
+P4_SRAMCODE int krnP4ParkOthers(void)
 {
-    unsigned long start, now;
+    unsigned int other = 1 - p4_hart();
+    unsigned long start;
+    ULONG request;
 
-    if (p4_hart() != 0 ||
-        !(__atomic_load_n(&__p4_harts_online, __ATOMIC_ACQUIRE) & 2) ||
-        __atomic_load_n(&park_ack, __ATOMIC_ACQUIRE))
-        return 0;
-    __atomic_store_n(&park_request, 1, __ATOMIC_RELEASE);
-    p4_IPISend(1, P4_IPI_PARK);
-    asm volatile("csrr %0, mcycle" : "=r"(start));
-    while (!__atomic_load_n(&park_ack, __ATOMIC_ACQUIRE))
+    if (!(__atomic_load_n(&__p4_harts_online, __ATOMIC_ACQUIRE) & (1UL << other)))
+        return 1;
+
+    request = (++park_sequence << 2) | (2 - other);
+    __atomic_store_n(&__p4_park_request, request, __ATOMIC_RELEASE);
+    p4_IPISend(other, P4_IPI_PARK);
+    start = cycles();
+    while (__atomic_load_n(&__p4_park_ack, __ATOMIC_ACQUIRE) != request)
     {
-        asm volatile("csrr %0, mcycle" : "=r"(now));
-        if (now - start > 36000000UL)
+        if (cycles() - start > P4_SMP_PARK_CYCLES)
         {
-            krnP4ReleasePeer();
+            __atomic_store_n(&__p4_park_request, 0, __ATOMIC_RELEASE);
             return 0;
         }
     }
     return 1;
 }
 
-void krnP4ReleasePeer(void)
+P4_SRAMCODE void krnP4UnparkOthers(void)
 {
-    __atomic_store_n(&park_request, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&__p4_park_request, 0, __ATOMIC_RELEASE);
 }
-#endif
+
+/*
+ * For a hart that waits with interrupts masked, which cannot take the
+ * park interrupt: serve a request of the other hart from here. Without
+ * this a hart spinning for a lock that the requester holds would keep the
+ * requester waiting until the window is refused.
+ */
+P4_SRAMCODE void krnP4ParkServe(void)
+{
+    ULONG request = __atomic_load_n(&__p4_park_request, __ATOMIC_ACQUIRE);
+
+    if (request && (request & 3) != 1 + p4_hart())
+        park_here(request);
+}
 
 /*
  * The trap entry's C half (traps.S): translate the CLIC's cause into the
@@ -166,11 +203,8 @@ void krnPlatformTrapHandler(struct ExceptionContext *ctx, unsigned long mcause,
             krnCLICClear(P4_SMP_IPI_LINE);
             work = __atomic_exchange_n(&__p4_ipi_work[me], 0, __ATOMIC_SEQ_CST);
 
-#ifdef P4_FLASH_LAYOUT_AB
-            if (me == 1 && (work & P4_IPI_PARK) &&
-                __atomic_load_n(&park_request, __ATOMIC_ACQUIRE))
-                park_peer();
-#endif
+            if (work & P4_IPI_PARK)
+                krnP4ParkServe();
 
             /* Hart 0's tick, passed on: count this hart's quantum */
             if ((work & P4_IPI_TICK) && SysBase)
@@ -412,7 +446,7 @@ P4_SRAMCODE unsigned long krnP4LockTake(volatile ULONG *lock)
     while (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE))
     {
         while (__atomic_load_n(lock, __ATOMIC_RELAXED))
-            ;
+            krnP4ParkServe();
     }
     return state;
 }
