@@ -51,6 +51,7 @@ CFILES := \
         kernel_timer \
         kernel_wdt \
         kernel_wdtcanary \
+        mapglobal \
         maygetchar \
         platform_init \
         psram_init \
