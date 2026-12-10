@@ -19,6 +19,13 @@ endif
 # Both panel batches use the JD9165; P4_JC1060_PANEL_V1/V2 picks the
 # initialisation table inside jd9165_init.c.
 P4_BOARD_PANEL_TABLE := jd9165_init
+# The board's wiring code in esp32p4board.resource (board/jc1060p470c.c).
+P4_BOARD_SETUP := jc1060p470c
+# The GT911 runs from its own ROM; nothing to install. The portable driver
+# (workbench/hidds/gt911) goes into the package and esp32p4board.resource
+# wires it up.
+P4_BOARD_TOUCH_MODULE := gt911
+P4_BOARD_TOUCH_FW_FILENAME :=
 
 # Physical flash capacity, for esptool and the flash layout checks.
 P4_BOARD_FLASH_MIB ?= 16
