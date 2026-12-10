@@ -136,6 +136,10 @@ static int krnP4PublishPSRAM(IPTR first_free)
 {
     IPTR end = P4_PSRAM_WINDOW_BASE + __esp32p4_psram_size;
 
+    /* The two scanout surfaces at the top stay out of every pool */
+    if (__p4_display_up && end > P4_FB_BASE)
+        end = P4_FB_BASE;
+
     if (first_free > ~(IPTR)0 - 15)
         return 0;
     first_free = (first_free + 15) & ~(IPTR)15;
@@ -175,7 +179,9 @@ static void krnP4ABWaitForReset(void)
 static IPTR krnP4LoadBSP(void)
 {
     const IPTR base = P4_PSRAM_WINDOW_BASE;
-    const IPTR end = base + __esp32p4_psram_size;
+    const IPTR end = (__p4_display_up &&
+                      base + __esp32p4_psram_size > P4_FB_BASE)
+                     ? P4_FB_BASE : base + __esp32p4_psram_size;
     const unsigned char *package = (const unsigned char *)base;
     IPTR size, start, lo, hi, used;
 #ifdef P4_FLASH_LAYOUT_AB
@@ -435,6 +441,9 @@ void kernel_cstart(unsigned long hartid, void *fdt)
 
         __esp32p4_psram_size = psram.size;
     }
+
+    /* Before any PSRAM is handed out: the surfaces sit at its top */
+    krnP4DisplayUp();
 
     /* The MAC's surroundings, so its driver finds it ready */
     krnP4EthernetUp();

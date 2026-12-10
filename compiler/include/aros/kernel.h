@@ -123,6 +123,8 @@ typedef void (*irqhandler_t)(void *data, void *data2);
 #define KATTR_CPUHardwareID     (KATTR_CPULoad_END + 9) /* [.G] (IPTR)    - Hardware id of a CPU (e.g. RISC-V hart id), per CPU via KrnGetCPUAttr() */
 #define KATTR_EthernetOps       (KATTR_CPULoad_END + 10) /* [.G] (APTR)   - Optional Ethernet platform operations (aros/ethernet.h) */
 #define KATTR_CPUCounterFrequencyKHz (KATTR_CPULoad_END + 11) /* [.G] (IPTR) - Rate of a CPU's free-running time counter in kHz, per CPU via KrnGetCPUAttr() */
+#define KATTR_FrameBufferOps    (KATTR_CPULoad_END + 12) /* [.G] (APTR)   - Optional platform framebuffer operation table (aros/framebuffer.h) */
+#define KATTR_BacklightOps      (KATTR_CPULoad_END + 13) /* [.G] (APTR)   - Optional platform backlight operation table (aros/backlight.h) */
 
 /* Tag IDs for KrnStatMemory() */
 #define KMS_Free		(TAG_USER + 0x04000000)

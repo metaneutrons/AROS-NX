@@ -16,6 +16,10 @@ else
 $(error Unsupported ESP32-P4 board '$(P4_BOARD)'; supported: jc1060p470c-v1, jc1060p470c-v2)
 endif
 
+# Both panel batches use the JD9165; P4_JC1060_PANEL_V1/V2 picks the
+# initialisation table inside jd9165_init.c.
+P4_BOARD_PANEL_TABLE := jd9165_init
+
 # Physical flash capacity, for esptool and the flash layout checks.
 P4_BOARD_FLASH_MIB ?= 16
 ifneq ($(words $(P4_BOARD_FLASH_MIB)),1)

@@ -208,6 +208,26 @@ P4_SRAMCODE BOOL krnP4CacheClearAll(void)
     return success;
 }
 
+/*
+ * Push every dirty data line out to memory and leave the caches running.
+ *
+ * The display DMA reads a frame from PSRAM over AXI and does not see the
+ * caches. The ROM's writeback-all knows the line size and the level map,
+ * and a frame is published at most once per refresh.
+ */
+#define P4_ROM_CACHE_WRITEBACK_ALL  0x4FC00414UL
+typedef int (*rom_cache_all_t)(uint32_t map);
+
+void krnP4CacheWriteback(void)
+{
+    rom_cache_all_t wb_all = (rom_cache_all_t)P4_ROM_CACHE_WRITEBACK_ALL;
+    unsigned long state = krnP4LockTake(&cache_lock);
+
+    (void)wb_all(P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2);
+    krnP4LockRelease(&cache_lock, state);
+    p4_fence_rw();
+}
+
 P4_SRAMCODE unsigned long krnP4CacheWritebackData(void *addr, unsigned long len)
 {
     uint32_t map = p4_data_cache_range(addr, &len);

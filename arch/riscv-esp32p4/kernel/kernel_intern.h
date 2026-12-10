@@ -57,6 +57,273 @@ extern struct MemHeader *__esp32p4_mh_high;
 
 /* The periodic tick and the only clock there is (kernel_timer.c) */
 
+struct KrnBacklightOps;
+struct KrnBacklightOps *krnP4BacklightOps(void);
+
+/* What the panel bring-up claimed and where it got to. */
+struct P4PanelState
+{
+    unsigned char claimed;          /* the four pins are ours */
+    unsigned char powered;          /* LCD_PWR_EN asserted */
+    unsigned char reset_released;   /* the pulse completed */
+    UWORD config;                   /* the direction register, read back */
+    UWORD output;                   /* the output latch, read back */
+    UWORD input;                    /* the pins as found, before anything */
+    UWORD found_output;             /* the output latch as found */
+    UWORD found_config;             /* the direction register as found */
+};
+
+int krnP4PanelClaim(struct P4PanelState *out);
+int krnP4PanelSupplyOn(struct P4PanelState *out);
+int krnP4PanelResetPulse(struct P4PanelState *out);
+int krnP4PanelPowerUp(struct P4PanelState *out);
+int krnP4PanelSafe(void);
+int krnP4PanelBacklightOn(void);
+int krnP4PanelPowerOff(void);
+
+struct P4BacklightState
+{
+    UWORD latch;            /* the expander latch this port believes in */
+    UWORD expander_pins;    /* the expander's input port, i.e. the pins */
+    unsigned long pin_level;/* GPIO14 as the input register reports it */
+    unsigned long out_level;/* what the output register is driving */
+    unsigned long samples;      /* how many times the pin was sampled */
+    unsigned long samples_high; /* how many of those were high */
+    unsigned long out_sel;  /* the matrix entry for GPIO14 */
+    unsigned long iomux;    /* the pad's own configuration */
+};
+
+void krnP4PanelBacklightState(struct P4BacklightState *out);
+
+/* DSI PHY bring-up results. */
+#define P4_DSI_OK               0
+#define P4_DSI_NO_LOCK          (-1)
+#define P4_DSI_NO_STOPSTATE     (-2)
+
+struct P4DsiState
+{
+    unsigned long ldo_reg;
+    unsigned long ldo_ana;
+    unsigned long status;
+    unsigned char locked;
+    unsigned char lanes_stopped;
+    unsigned char pll_n;
+    unsigned char hs_freq_sel;
+    unsigned short pll_m;
+};
+
+/*
+ * One entry of the panel's initialisation sequence.  A single parameter byte
+ * covers every command the JD9365 sequence uses; a command needing more would
+ * need this widened, and the table would say so.
+ */
+struct P4JD9365Cmd
+{
+    unsigned char cmd;
+    unsigned char param;
+    unsigned char param_bytes;
+    unsigned short delay_ms;
+};
+
+extern const struct P4JD9365Cmd krnP4JD9365Init[];
+extern const unsigned int krnP4JD9365InitCount;
+
+/*
+ * The JD9165 sequences (jd9165_init.c) send up to 14 parameter bytes in one
+ * command, so their entry carries an array; otherwise the same encoding.
+ */
+#define P4_JD9165_MAX_PARAM     14
+
+struct P4JD9165Cmd
+{
+    unsigned char cmd;
+    unsigned char param[P4_JD9165_MAX_PARAM];
+    unsigned char param_bytes;
+    unsigned short delay_ms;
+};
+
+extern const struct P4JD9165Cmd krnP4JD9165InitOld[];
+extern const unsigned int krnP4JD9165InitOldCount;
+extern const struct P4JD9165Cmd krnP4JD9165InitNew[];
+extern const unsigned int krnP4JD9165InitNewCount;
+
+/* The JC1060P470C ships two panel batches; the board ID picks the table. */
+#ifdef P4_JC1060_PANEL_V1
+#define P4_JD9165_INIT          krnP4JD9165InitOld
+#define P4_JD9165_INIT_COUNT    krnP4JD9165InitOldCount
+#else
+#define P4_JD9165_INIT          krnP4JD9165InitNew
+#define P4_JD9165_INIT_COUNT    krnP4JD9165InitNewCount
+#endif
+
+/* DSI command-path results. */
+#define P4_DSI_CMD_BUSY         (-3)
+#define P4_DSI_CMD_NO_REPLY     (-4)
+
+void krnP4DsiLdoUp(void);
+int  krnP4DsiCmdModeUp(void);
+int  krnP4DsiDcsWrite(unsigned char cmd, const unsigned char *param,
+                      unsigned int param_bytes);
+int  krnP4DsiDcsRead(unsigned char cmd, unsigned char *out,
+                     unsigned int want);
+int  krnP4DsiPanelInit(unsigned char *id, int *id_result);
+int  krnP4DsiPanelOn(void);
+/* What the pattern setup programmed, so the arithmetic can be checked. */
+/*
+ * What the scanout path is doing, for the report.  Every value read back from
+ * hardware rather than remembered, because a configuration that did not take
+ * is the failure this phase is most likely to hit.
+ */
+struct P4ScanoutState
+{
+    unsigned long chen;         /* channel enable, as the DMA reports it */
+    unsigned long ch_cfg1;
+    unsigned long ch_llp;
+    unsigned long ch_sar;       /* moves while a transfer runs */
+    unsigned long brg_flow;
+    unsigned long brg_raw_num;
+    unsigned long brg_misc;
+    unsigned long brg_int;
+    unsigned long words64;
+    unsigned long fb_base;
+    unsigned long brg_v_cfg0;
+    unsigned long brg_v_cfg1;
+    unsigned long brg_h_cfg0;
+    unsigned long brg_h_cfg1;
+    unsigned long brg_en;
+    unsigned long brg_pixel;
+    unsigned long ch_int0;      /* why the channel stopped, in its own words */
+    unsigned long ch_int1;
+    unsigned long brg_depth;    /* the bridge's fifo occupancy */
+    unsigned long dma_frames;   /* complete frames re-armed by the ISR */
+    unsigned long dma_faults;   /* non-completion status latched by the ISR */
+    unsigned long active_fb;    /* descriptor source selected for next frame */
+    unsigned long dma_swaps;    /* frame-boundary source changes */
+    unsigned long pending_fb;   /* prepared source waiting for frame-done */
+    unsigned long dirty_submits;/* bounded producer submissions */
+    unsigned long dirty_rejects;/* producer ownership/bounds failures */
+};
+
+/*
+ * The bridge's configuration this port has never written, read back once.
+ *
+ * Every one of these has a reset value that is not obviously right, and the
+ * pixel format was exactly such a register: printed as a diagnostic for three
+ * sessions while its zero meant RGB888.
+ */
+struct P4BridgeRest
+{
+    unsigned long credit_ctl;
+    unsigned long block_intvl;
+    unsigned long req_intvl;
+    unsigned long lcd_ctl;
+    unsigned long rsv_dpi_data;
+    unsigned long int_ena;
+    unsigned long blk_raw_num;
+    unsigned long host_ctrl;
+    unsigned long mem_clk_ctrl;
+    unsigned long dma_req_cfg;
+};
+void krnP4ScanoutBridgeRest(struct P4BridgeRest *out);
+
+/*
+ * The bridge's fifo occupancy and raw interrupt, sampled rather than read
+ * once.  A depth that changes says the bridge is working; a depth that stays
+ * at zero with no underrun says it never started a frame.
+ */
+void krnP4ScanoutSample(unsigned long *depth, unsigned long *int_raw);
+
+struct P4HostState
+{
+    unsigned long pwr_up;
+    unsigned long mode_cfg;     /* bit 0 set means still command mode */
+    unsigned long vid_mode;
+    unsigned long lpclk;        /* bit 0 is TXREQUESTCLKHS */
+    unsigned long phy_status;
+    unsigned long pkt_size;
+    unsigned long hsa;
+    unsigned long hbp;
+    unsigned long hline;
+    unsigned long vactive;
+    unsigned long colour;
+    unsigned long dpi_clk;      /* PERI_CLK_CTRL03: source, divider and gate */
+};
+
+void krnP4HostState(struct P4HostState *out);
+void krnP4ScanoutFill(unsigned long rgb);
+void krnP4ScanoutCoordinatePattern(void);
+void krnP4ScanoutPhaseCalibration(void);
+void krnP4ScanoutTestCard(void);
+void krnP4ScanoutCross(void);
+void krnP4ScanoutGrid(void);
+void krnP4ScanoutB6Frames(void);
+struct KrnFrameBufferOps;
+struct KrnFrameBufferOps *krnP4FrameBufferOps(void);
+void krnP4ScanoutC1Clear(void);
+
+/* The display, brought up before Exec and left scanning out (kernel_display.c) */
+int krnP4DisplayUp(void);
+
+/* Panel power results; the codes of the I2C driver a board with a panel
+   expander uses, so a board without one reports in the same terms */
+#ifndef P4_I2C_OK
+#define P4_I2C_OK           0
+#define P4_I2C_NACK         (-1)
+#define P4_I2C_TIMEOUT      (-2)
+#define P4_I2C_ARBLOST      (-3)
+#define P4_I2C_STUCK        (-4)
+#define P4_I2C_BUSY         (-5)
+#define P4_I2C_TOOLONG      (-6)
+#define P4_I2C_NOTREADY     (-7)
+#define P4_I2C_MISMATCH     (-8)
+#endif
+extern int __p4_display_up;
+void krnP4ScanoutThreeLines(void);
+void krnP4ScanoutHalves(void);
+void krnP4ScanoutBands(void);
+unsigned long krnP4ScanoutCoherencyStep(unsigned long second);
+void krnP4ScanoutBridgeUp(void);
+void krnP4ScanoutDmaCreate(void);
+void krnP4ScanoutDmaUp(void);
+void krnP4ScanoutFeedOn(void);
+void krnP4ScanoutState(struct P4ScanoutState *out);
+void krnP4ScanoutDmaInterrupt(void);
+
+struct P4DsiPattern
+{
+    unsigned long hsa, hbp, hfp, hact, hline;
+    unsigned long htotal_px, vtotal_px;
+    unsigned long frame_mhz;
+    unsigned long brg_en;
+};
+
+int  krnP4DsiPatternOn(struct P4DsiPattern *out);
+void krnP4DsiVideoOn(void);
+void krnP4DsiPatternOff(void);
+
+void krnP4DsiCmdStatus(unsigned long *pkt, unsigned long *int0,
+                       unsigned long *int1);
+unsigned long krnP4DsiVideoStatus(void);
+int  krnP4DsiPhyUp(struct P4DsiState *out);
+
+/*
+ * PHY_STATUS wherever the link's direction can change.
+ *
+ * Bit 1 is phy_direction and it has been read set where a scanout was meant
+ * to be transmitting, which stalls the video path: the host cannot send while
+ * it is receiving, so the payload fifo overflows and DPI_PLD_WR_ERR stands.
+ * One reading taken at the end cannot say which step turned the link around,
+ * so each candidate step records one and the caller prints them together.
+ */
+#define P4_DSI_TRACE_MAX    8
+
+extern unsigned long krnP4DsiPhyTrace[P4_DSI_TRACE_MAX];
+extern unsigned int  krnP4DsiPhyTraceCount;
+void krnP4DsiReferenceTransitionTrace(const char *stage);
+
+void krnP4DsiPhyDown(void);
+UWORD krnP4PanelStrayBits(void);
+
 /* Stop a display scanout the previous firmware left running (kernel_quiesce.c) */
 void krnP4ScanoutQuiesce(void);
 void krnP4ScanoutStopBridge(void);
@@ -123,6 +390,7 @@ BOOL krnP4SyncCode(void *addr, unsigned long len);
 BOOL krnP4CacheClearAll(void);
 BOOL krnP4CacheClearData(void *addr, unsigned long len);
 unsigned long krnP4CacheWritebackData(void *addr, unsigned long len);
+void krnP4CacheWriteback(void);
 unsigned long krnP4CacheSyncData(void *addr, unsigned long len);
 unsigned long krnP4CacheCleanInvalidateData(void *addr, unsigned long len);
 unsigned long krnP4CacheInvalidateData(void *addr, unsigned long len);

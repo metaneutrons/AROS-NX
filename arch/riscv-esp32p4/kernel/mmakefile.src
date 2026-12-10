@@ -35,12 +35,15 @@ CFILES := \
         _displayalert \
         appdesc \
         cpuclock \
+        dsi_phy \
+        dsi_scanout \
         getsystemattr \
         kernel_cache \
         kernel_clic \
         kernel_console \
         kernel_consoletask \
         kernel_debug \
+        kernel_display \
         kernel_ethernet \
         kernel_fdt \
         kernel_elf \
@@ -55,6 +58,8 @@ CFILES := \
         kernel_wdtcanary \
         mapglobal \
         maygetchar \
+        panel_power \
+        $(P4_BOARD_PANEL_TABLE) \
         platform_init \
         psram_init \
         psram_tuning
@@ -67,6 +72,12 @@ AFILES := \
 ifeq ($(P4_FLASH_LAYOUT),ab)
 CFILES += flash_ab_layout flash_ab_boot
 AFILES += sramstack
+endif
+
+# P4_DISPLAY_TESTCARD=1: colour bars on the boot surface instead of black,
+# to see that the frame arrives from PSRAM in the expected order
+ifdef P4_DISPLAY_TESTCARD
+P4_DEBUG_CPPFLAGS += -DP4_DISPLAY_TESTCARD
 endif
 
 # The CPU clock, raised from what the bootloader left, and the PSRAM bus
