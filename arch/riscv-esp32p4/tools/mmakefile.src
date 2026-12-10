@@ -1,0 +1,14 @@
+include $(SRCDIR)/config/aros.cfg
+
+USER_INCLUDES := -I$(SRCDIR)/workbench/libs/mbedtls
+USER_CPPFLAGS := -DMBEDTLS_CONFIG_FILE='"mbedtls_aros_config.h"'
+
+#MM tools-sddeploy-esp32p4-riscv : linklibs-z-static
+%build_prog mmake=tools-sddeploy-esp32p4-riscv progname=SDdeploy \
+    files=sddeploy targetdir=$(AROSDIR)/boot/esp32p4 uselibs="z.static"
+
+#MM tools-flashdeploy-esp32p4-riscv : workbench-libs-mbedtls kernel-flash-includes
+%build_prog mmake=tools-flashdeploy-esp32p4-riscv progname=FlashDeploy \
+    files=flashdeploy targetdir=$(AROSDIR)/C uselibs="mbedcrypto"
+
+%common
