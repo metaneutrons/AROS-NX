@@ -132,6 +132,12 @@ static inline ULONG sdcard_NextChunk(struct sdcard_Bus *bus, ULONG remaining)
     return (remaining + pieces - 1) / pieces;
 }
 
+static inline ULONG sdcard_NextWriteChunk(struct sdcard_Bus *bus, ULONG remaining)
+{
+    return (bus->sdcb_BusFlags & AF_Bus_SingleBlockWrite) ?
+        1 : sdcard_NextChunk(bus, remaining);
+}
+
 /*
  * End a multiple-block read. The card stays in the data state after CMD18
  * until CMD12, including its R1b busy phase, has completed.
@@ -373,7 +379,7 @@ BYTE FNAME_SDCIO(WriteSector32)(struct sdcard_Unit *unit, ULONG block,
 
     while (remaining > 0 && retVal == 0)
     {
-        ULONG chunk = sdcard_NextChunk(bus, remaining);
+        ULONG chunk = sdcard_NextWriteChunk(bus, remaining);
         ULONG chunkArg = curBlock;
         struct TagItem sdcWriteTags[] =
         {
@@ -484,7 +490,7 @@ BYTE FNAME_SDCIO(WriteSector64)(struct sdcard_Unit *unit, UQUAD block,
 
     while (remaining > 0 && retVal == 0)
     {
-        ULONG chunk = sdcard_NextChunk(bus, remaining);
+        ULONG chunk = sdcard_NextWriteChunk(bus, remaining);
         struct TagItem sdcWriteTags[] =
         {
             {SDCARD_TAG_CMD,         (chunk > 1) ? MMC_CMD_WRITE_MULTIPLE_BLOCK : MMC_CMD_WRITE_SINGLE_BLOCK},

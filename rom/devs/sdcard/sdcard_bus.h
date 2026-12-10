@@ -131,6 +131,7 @@ struct sdcard_Bus
 #define AB_Bus_DMA                      26     /* ADMA2 is available and trusted */
 #define AB_Bus_DMAActive                25     /* the transfer in flight is being done by ADMA2 */
 #define AB_Bus_DMABounced               24     /* that transfer went through the bounce buffer */
+#define AB_Bus_SingleBlockWrite         23     /* write chunks must use CMD24 */
 #define AB_Bus_Active                   1
 
 #define AF_Bus_MediaPresent             (1 << AB_Bus_MediaPresent)
@@ -140,6 +141,7 @@ struct sdcard_Bus
 #define AF_Bus_DMA                      (1 << AB_Bus_DMA)
 #define AF_Bus_DMAActive                (1 << AB_Bus_DMAActive)
 #define AF_Bus_DMABounced               (1 << AB_Bus_DMABounced)
+#define AF_Bus_SingleBlockWrite         (1 << AB_Bus_SingleBlockWrite)
 #define AF_Bus_Active                   (1 << AB_Bus_Active)
 
 /*
