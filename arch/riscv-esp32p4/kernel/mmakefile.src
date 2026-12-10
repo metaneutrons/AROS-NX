@@ -132,9 +132,11 @@ USER_CFLAGS += $(KERNEL_OPTIMIZATION_CFLAGS) -fno-tree-loop-distribute-patterns
 # The kickstart holds only what has to exist before anything can be
 # loaded: kernel.resource, exec.library, task.resource and the timer.
 # utility.library is needed by task.resource during cold start.
-BSP_RES  := kernel task
+# flash.resource and flashdisk.device call the kernel's flash functions
+# directly, so they are linked into the kickstart with it.
+BSP_RES  := kernel task flash
 BSP_LIBS := exec debug utility
-BSP_DEVS := timer
+BSP_DEVS := timer flashdisk
 
 BSP_KOBJS := \
     $(addprefix $(KOBJSDIR)/, $(addsuffix _resource.o, $(BSP_RES))) \
@@ -162,6 +164,7 @@ ELF2IMAGE = $(ESPTOOL) --chip esp32p4 elf2image --flash-mode dio \
 
 #MM kernel-esp32p4-riscv : kernel-kernel-kobj kernel-exec-kobj kernel-task-kobj \
 #MM     kernel-debug-kobj kernel-utility-kobj kernel-timer-kobj \
+#MM     kernel-flash-kobj kernel-flashdisk-kobj \
 #MM     hidd-i2c kernel-hidd-i2c-esp32p4 kernel-package-esp32p4-riscv
 #MM
 kernel-esp32p4-riscv: $(OSGENDIR)/boot/aros-esp32p4.bin
