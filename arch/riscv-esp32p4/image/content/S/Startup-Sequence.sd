@@ -1,0 +1,5 @@
+; Startup sequence for the JC1060 SD desktop.
+Echo "JC1060 desktop from SD"
+
+; Leave ENVARC: at its normal SYS:Prefs/Env-Archive assignment. This SD
+; system does not use or modify a flash settings volume.

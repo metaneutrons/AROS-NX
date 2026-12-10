@@ -1,0 +1,41 @@
+
+; Transient state in RAM:, so programs that keep logs (T:) or settings
+; (ENV:) never write to SYS:.  ENV: is the working copy, filled from
+; ENVARC: as the standard sequence does.
+MakeDir RAM:T RAM:Env >NIL:
+Assign T: RAM:T
+Assign ENV: RAM:Env
+Copy >NIL: ENVARC: ENV: ALL NOPRO NOREQ QUIET
+
+; The network: AROSTCP brings up the interfaces in its db/interfaces and
+; starts its services (DHCP, SSH) from db/services.d
+If EXISTS SYS:System/Network/AROSTCP/C/AROSTCP
+    Run >NIL: SYS:System/Network/AROSTCP/C/AROSTCP
+EndIf
+
+; The WLAN: WirelessManager joins the networks in ENV:Sys/Wireless.prefs,
+; on the device the network preferences name, as AROSTCP's Package-Startup
+; does it
+If EXISTS C:WirelessManager
+    If "${AROSTCP/WirelessAutoRun}" EQ "True"
+        Run >NIL: QUIET C:WirelessManager ${AROSTCP/WirelessDevice} NOGUI
+    EndIf
+EndIf
+
+; The desktop, if the volume carries it
+If EXISTS SYS:System/Wanderer/Wanderer
+    Assign LIBS: SYS:Classes ADD
+    Assign THEMES: SYS:Prefs/Presets/Themes
+    Assign THEME: THEMES:AROSDefault
+    Assign WANDERER: SYS:System/Wanderer DEFER
+    C:IPrefs
+    C:AddDataTypes DEVS:DataTypes/PNG QUIET
+    WANDERER:Wanderer
+
+    ; Wanderer's desktop is a backdrop window, which stays behind every
+    ; other window, so this boot console has to go for it to be seen.  A
+    ; shell is still to be had over SSH.
+    If NOT ERROR
+        EndCLI >NIL:
+    EndIf
+EndIf

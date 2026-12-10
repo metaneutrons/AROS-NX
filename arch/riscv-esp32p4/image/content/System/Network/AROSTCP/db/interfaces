@@ -1,0 +1,4 @@
+# Network interfaces for AROSTCP on the JC1060P470C: the on-chip Ethernet
+# MAC through dwmac.device, addressed by DHCP. The template and every
+# keyword are explained in the stock file this replaces.
+net0 DEV=DEVS:Networks/dwmac.device UNIT=0 IP=DHCP UP
