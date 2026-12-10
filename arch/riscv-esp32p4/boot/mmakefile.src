@@ -29,6 +29,19 @@ PKG_DEVS += Networks/dwmac
 #MM- kernel-package-esp32p4-riscv : workbench-devs-networks-dwmac
 endif
 
+# The radio owner and its SANA-II device go into the package together.
+ifeq ($(P4_WIFI),1)
+ifeq ($(filter jc1060p470c-v1 jc1060p470c-v2,$(P4_BOARD)),)
+$(error P4_WIFI=1 requires a Guition board profile)
+endif
+ifneq ($(P4_FLASH_LAYOUT),ab)
+$(error P4_WIFI=1 requires the A/B flash layout)
+endif
+PKG_RES      += esphosted
+PKG_DEVS     += Networks/esphosted
+#MM- kernel-package-esp32p4-riscv : kernel-esphosted-probe kernel-esphosted-device
+endif
+
 # The touch stack: the I2C bus classes and the ESP32-P4 bus driver, the
 # generic touchscreen driver, the board's controller driver, and
 # esp32p4board.resource, which creates them from the board profile

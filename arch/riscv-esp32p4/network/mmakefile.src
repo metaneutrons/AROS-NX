@@ -1,0 +1,102 @@
+include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
+
+# Use the BSP static link mode. The default link mode produced runtime frame
+# registration references to .eh_frame, which the P4 loader does not place.
+USER_LDFLAGS := -static
+
+# Build the persistent radio owner for Guition regardless of package
+# selection. Switching P4_WIFI then changes only the package membership.
+ifneq ($(filter jc1060p470c-v1 jc1060p470c-v2,$(P4_BOARD)),)
+P4_WIFI_SDIO_SETUP ?= 1
+P4_WIFI_HOSTED_INIT ?= 1
+P4_WIFI_HOSTED_REPLY ?= 1
+P4_WIFI_HOSTED_OWNER ?= 1
+endif
+
+# Guition V2 association release: WPA2 and WPA2/WPA3 transition networks
+# with the passphrase from WirelessManager. The host privacy/recovery assertion
+# was qualified on this board: no passphrase in console or shell output
+# across repeated joins, and the supervised reassociation after link loss.
+# The C6 firmware ships with the board and is declared a trust boundary (see
+# fullmac_policy.h). None of these defaults permits C6 updates. Override
+# with =0.
+ifeq ($(P4_BOARD),jc1060p470c-v2)
+P4_WIFI_HOST_PRIVACY_RECOVERY_VERIFIED ?= 1
+P4_WIFI_C6_FIRMWARE_TRUST_BOUNDARY ?= 1
+endif
+
+USER_CPPFLAGS := $(P4_BOARD_CPPFLAGS)
+ifeq ($(P4_WIFI_SCAN_DIAGNOSTICS),1)
+USER_CPPFLAGS += -DP4_WIFI_SCAN_DIAGNOSTICS=1
+endif
+ifeq ($(P4_WIFI_ASSOC_DIAGNOSTICS),1)
+USER_CPPFLAGS += -DP4_WIFI_ASSOC_DIAGNOSTICS=1
+endif
+ifeq ($(P4_WIFI_SDIO_HIGH_SPEED_TEST),1)
+USER_CPPFLAGS += -DP4_WIFI_SDIO_HIGH_SPEED_TEST=1
+endif
+ifeq ($(P4_WIFI_SDIO_4BIT_TEST),1)
+USER_CPPFLAGS += -DP4_WIFI_SDIO_4BIT_TEST=1
+endif
+# Verbose semaphore/dispatch phases are independent of outcome diagnostics.
+# Leave off for normal association diagnosis to avoid flooding the console.
+ifeq ($(P4_WIFI_IO_DIAGNOSTICS),1)
+USER_CPPFLAGS += -DP4_WIFI_IO_DIAGNOSTICS=1
+endif
+ifeq ($(P4_WIFI_SDIO_SETUP),1)
+USER_CPPFLAGS += -DP4_WIFI_SDIO_SETUP=1
+endif
+ifeq ($(P4_WIFI_HOSTED_INIT),1)
+USER_CPPFLAGS += -DP4_WIFI_HOSTED_INIT=1
+endif
+ifeq ($(P4_WIFI_HOSTED_REPLY),1)
+USER_CPPFLAGS += -DP4_WIFI_HOSTED_REPLY=1
+endif
+ifeq ($(P4_WIFI_HOSTED_MAC),1)
+USER_CPPFLAGS += -DP4_WIFI_HOSTED_MAC=1
+endif
+ifeq ($(P4_WIFI_HOSTED_SCAN),1)
+USER_CPPFLAGS += -DP4_WIFI_HOSTED_SCAN=1
+endif
+ifeq ($(P4_WIFI_HOSTED_OWNER),1)
+USER_CPPFLAGS += -DP4_WIFI_HOSTED_OWNER=1
+P4_WIFI_OWNER_CPU ?= 1
+USER_CPPFLAGS += -DP4_WIFI_OWNER_CPU=$(P4_WIFI_OWNER_CPU)
+endif
+ifeq ($(P4_WIFI_C6_PRIVACY_RECOVERY_VERIFIED),1)
+USER_CPPFLAGS += -DP4_WIFI_C6_PRIVACY_RECOVERY_VERIFIED=1
+endif
+ifeq ($(P4_WIFI_HOST_PRIVACY_RECOVERY_VERIFIED),1)
+USER_CPPFLAGS += -DP4_WIFI_HOST_PRIVACY_RECOVERY_VERIFIED=1
+endif
+ifeq ($(P4_WIFI_C6_FIRMWARE_TRUST_BOUNDARY),1)
+USER_CPPFLAGS += -DP4_WIFI_C6_FIRMWARE_TRUST_BOUNDARY=1
+endif
+ifeq ($(P4_WIFI_C6_UPDATE_RECOVERY_VERIFIED),1)
+USER_CPPFLAGS += -DP4_WIFI_C6_UPDATE_RECOVERY_VERIFIED=1
+endif
+# Diagnostic build only: accepts unqualified credential/recovery risk, not
+# a verified release or C6 update permission. Never include credentials here.
+ifeq ($(P4_WIFI_ASSOCIATION_TEST_RISK_ACCEPTED),1)
+USER_CPPFLAGS += -DP4_WIFI_ASSOCIATION_TEST_RISK_ACCEPTED=1
+endif
+ifeq ($(P4_WIFI_SDIO_RESET_QUERY),1)
+USER_CPPFLAGS += -DP4_WIFI_SDIO_RESET_QUERY=1
+endif
+%build_module mmake=kernel-esphosted-probe \
+    modname=esphosted modtype=resource version=$(AROS_TARGET_PLATFORM) \
+    files="runtime_probe wifi_dat1 sdio_probe sdio_commands sdio_setup sdio_restore sdio_reset_query hosted_fifo hosted_wire hosted_init hosted_open hosted_config hosted_tx hosted_rpc hosted_ota hosted_discovery ../boardtool/discovery ../boardtool/discovery_wire ../boardtool/update hosted_serial hosted_mac hosted_epoch_reassembly hosted_request_ids hosted_inbox hosted_frames hosted_rx hosted_pending hosted_owner hosted_control hosted_wifi hosted_startup hosted_scan hosted_scan_sequence hosted_association hosted_link hosted_events"
+# Private resource bridge is defined by this port, not generated public ABI.
+# Build separately; packaging remains an explicit qualification step.
+# Resource and device share a file stem, not generated configuration/objects.
+OBJDIR := $(GENDIR)/$(CURDIR)/sana-device
+%build_module mmake=kernel-esphosted-device \
+    modname=esphosted modtype=device version=$(AROS_TARGET_PLATFORM) \
+    conffile=./esphosted-device.conf files="sana_device" moduledir=Devs/Networks
+OBJDIR := $(GENDIR)/$(CURDIR)
+
+#MM kernel-esphosted-probe : includes
+#MM kernel-esphosted-device : includes
+
+%common
