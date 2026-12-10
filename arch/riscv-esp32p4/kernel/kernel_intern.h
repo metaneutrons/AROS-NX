@@ -227,6 +227,11 @@ static inline void p4_irq_unmask(unsigned long status)
 /* Bit n set once hart n runs in the kernel (kernel_native.c) */
 extern volatile ULONG __p4_harts_online;
 
+/* The Ethernet MAC's clocks, pins, PHY reset and interrupt line (kernel_ethernet.c) */
+struct KrnEthernetOps;
+int  krnP4EthernetUp(void);
+extern const struct KrnEthernetOps __p4_ethernet_ops;
+
 /* The boot tags' device tree (kernel_fdt.c) */
 void *krnP4BuildFDT(void);
 

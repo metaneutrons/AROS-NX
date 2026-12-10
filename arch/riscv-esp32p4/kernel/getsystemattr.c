@@ -1,9 +1,13 @@
 /* ESP32-P4 system attributes exported through kernel.resource. */
 
+#include <aros/ethernet.h>
 #include <aros/kernel.h>
 #include <exec/execbase.h>
 
 #include <kernel_base.h>
+
+#include "hardware.h"
+#include "kernel_intern.h"
 
 #include <proto/kernel.h>
 
@@ -17,6 +21,11 @@ AROS_LH1(intptr_t, KrnGetSystemAttr,
     {
     case KATTR_Architecture:
         return (intptr_t)"esp32p4-riscv";
+
+#if P4_BOARD_ETH_RMII
+    case KATTR_EthernetOps:
+        return (intptr_t)&__p4_ethernet_ops;
+#endif
 
     case KATTR_ClockSource:
         return KernelBase->kb_ClockSource

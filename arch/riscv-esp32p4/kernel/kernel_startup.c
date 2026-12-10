@@ -436,6 +436,9 @@ void kernel_cstart(unsigned long hartid, void *fdt)
         __esp32p4_psram_size = psram.size;
     }
 
+    /* The MAC's surroundings, so its driver finds it ready */
+    krnP4EthernetUp();
+
 #ifdef P4_FLASH_LAYOUT_AB
     if (!__esp32p4_psram_size && krnP4ABStop("A/B boot requires PSRAM"))
         krnP4ABWaitForReset();

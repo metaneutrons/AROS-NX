@@ -41,6 +41,7 @@ CFILES := \
         kernel_console \
         kernel_consoletask \
         kernel_debug \
+        kernel_ethernet \
         kernel_fdt \
         kernel_elf \
         kernel_flash \
