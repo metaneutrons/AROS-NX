@@ -59,7 +59,8 @@ static IPTR bsp_low, bsp_high;
 /*
  * What the kernel tells exec about the machine. The minimum here: where
  * this image is, so exec does not hand it out, and what the heap is.
- * There is no device tree and no command line to pass on.
+ * There is no command line to pass on. The device tree is the one the
+ * kernel builds itself (kernel_fdt.c).
  */
 /*
  * Room for every tag below plus TAG_DONE, with slack.  A boot tag list that
@@ -97,6 +98,21 @@ static struct TagItem *krnPrepareBootTags(void)
         tag->ti_Tag  = KRN_DebugInfo;
         tag->ti_Data = (IPTR)__ks_debuginfo;
         tag++;
+    }
+    /*
+     * The devices drivers shared with device-tree machines look for,
+     * described by the kernel itself: nothing before it hands this SoC
+     * a tree.
+     */
+    {
+        void *fdt = krnP4BuildFDT();
+
+        if (fdt)
+        {
+            tag->ti_Tag  = KRN_FlattenedDeviceTree;
+            tag->ti_Data = (IPTR)fdt;
+            tag++;
+        }
     }
     tag->ti_Tag  = TAG_DONE;
     tag->ti_Data = 0;

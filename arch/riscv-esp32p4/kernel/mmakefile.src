@@ -41,6 +41,7 @@ CFILES := \
         kernel_console \
         kernel_consoletask \
         kernel_debug \
+        kernel_fdt \
         kernel_elf \
         kernel_flash \
         kernel_native \
@@ -72,7 +73,15 @@ endif
 # (psram_tuning.c). 360 and 200 are what the boards are qualified at.
 P4_CPU_MHZ ?= 360
 P4_PSRAM_MHZ ?= 200
+# A separate diagnostic build can advertise only 10 Mbit/s for link tests.
+P4_ETH_MAX_SPEED ?= 100
+ifneq ($(P4_ETH_MAX_SPEED),10)
+ifneq ($(P4_ETH_MAX_SPEED),100)
+$(error P4_ETH_MAX_SPEED must be 10 or 100)
+endif
+endif
 P4_DEBUG_CPPFLAGS += -DP4_CPU_MHZ=$(P4_CPU_MHZ) -DP4_PSRAM_MHZ=$(P4_PSRAM_MHZ)
+P4_DEBUG_CPPFLAGS += -DP4_ETH_MAX_SPEED=$(P4_ETH_MAX_SPEED)
 
 USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR)
 # startup.S and secondary_smp.S read aros/config.h and the TLS

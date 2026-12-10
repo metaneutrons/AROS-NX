@@ -227,4 +227,7 @@ static inline void p4_irq_unmask(unsigned long status)
 /* Bit n set once hart n runs in the kernel (kernel_native.c) */
 extern volatile ULONG __p4_harts_online;
 
+/* The boot tags' device tree (kernel_fdt.c) */
+void *krnP4BuildFDT(void);
+
 #endif /* KERNEL_INTERN_H_ */
