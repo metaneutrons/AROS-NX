@@ -8,7 +8,6 @@
 #define DEBUG 0
 #include <aros/debug.h>
 
-#include <aros/cacheops.h>
 #include <aros/kernel.h>
 #include <hardware/mmc.h>
 #include <hardware/sdhc.h>
