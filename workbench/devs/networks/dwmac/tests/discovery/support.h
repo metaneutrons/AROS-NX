@@ -25,6 +25,7 @@ struct dwmac_hw {
     ULONG maxSpeed;
     ULONG rxFifo;
     ULONG txFifo;
+    APTR setLinkSpeed;
     BOOL haveMacAddr;
     UBYTE macAddr[6];
 };
