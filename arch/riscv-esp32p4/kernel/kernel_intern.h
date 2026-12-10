@@ -324,6 +324,39 @@ void krnP4DsiReferenceTransitionTrace(const char *stage);
 void krnP4DsiPhyDown(void);
 UWORD krnP4PanelStrayBits(void);
 
+/* Reading flash from code that executes out of it (kernel_flashrw.c) */
+void krnP4FlashSurvey(void);
+#include "flash_ab_layout.h"
+#ifdef P4_FLASH_LAYOUT_AB
+#include "../tools/flashdeploy_protocol.h"
+int krnP4ABLayout(struct P4ABLayout *layout);
+int krnP4FlashUpdateSector(unsigned long pos, const void *data);
+int krnP4OtaBoot(const struct P4ABLayout *layout);
+int krnP4OtaStatus(struct P4FlashDeployStatus *status);
+struct P4UpdateWriter
+{
+    void *context;
+    int (*sector)(void *context, ULONG pos, const void *data);
+};
+int krnP4OtaInstall(const struct P4FlashDeployImage *image, const struct P4UpdateWriter *writer);
+int krnP4OtaConfirm(const UBYTE *id, const struct P4UpdateWriter *writer);
+#endif
+void *krnP4FlashMap(unsigned long paddr, unsigned long len);
+int krnP4FlashCopy(unsigned long paddr, void *dest, unsigned long len);
+#include "flashdisk_partitions.h"
+void krnP4FlashDiskInit(void);
+const struct P4FlashDiskExtent *krnP4FlashDiskUnit(unsigned long unit);
+int krnP4FlashDiskWriteSector(unsigned long unit, unsigned long offset, const void *src);
+int krnP4FlashNvsResolve(const char *label, int writable,
+                         struct P4FlashDiskExtent *region);
+int krnP4FlashNvsProgram(unsigned long paddr, const void *src,
+                         unsigned long length);
+int krnP4FlashNvsErase(unsigned long paddr, unsigned long length);
+
+int krnP4PartitionScan(unsigned char want_type, const char *want_label,
+                       unsigned long *out_off, unsigned long *out_size,
+                       int report);
+
 /* Stop a display scanout the previous firmware left running (kernel_quiesce.c) */
 void krnP4ScanoutQuiesce(void);
 void krnP4ScanoutStopBridge(void);
@@ -389,6 +422,9 @@ BOOL krnP4CacheClearAll(void);
 BOOL krnP4CacheClearData(void *addr, unsigned long len);
 unsigned long krnP4CacheWritebackData(void *addr, unsigned long len);
 void krnP4CacheWriteback(void);
+BOOL krnP4CacheInvalidateFlash(void *addr, unsigned long len);
+unsigned long krnP4CacheOff(void);
+void krnP4CacheOn(unsigned long token);
 unsigned long krnP4CacheSyncData(void *addr, unsigned long len);
 unsigned long krnP4CacheCleanInvalidateData(void *addr, unsigned long len);
 unsigned long krnP4CacheInvalidateData(void *addr, unsigned long len);

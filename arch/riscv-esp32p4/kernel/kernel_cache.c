@@ -279,3 +279,66 @@ P4_SRAMCODE unsigned long krnP4CacheInvalidateData(void *addr, unsigned long len
 {
     return p4_cache_invalidate_data(addr, len, P4_CACHE_INVALIDATE);
 }
+
+/*
+ * Drop the cached lines of a flash range the MMU has just been pointed at
+ * another page (krnP4FlashMap() in kernel_flashrw.c). Flash is read-only
+ * through the cache, so there is nothing to write back; the lines of the
+ * previous mapping would otherwise still answer reads at the same address.
+ * The DMA helpers above cover only SRAM and PSRAM.
+ */
+P4_SRAMCODE BOOL krnP4CacheInvalidateFlash(void *addr, unsigned long len)
+{
+    BOOL success = p4_cache_sync_range(0, P4_CACHE_MAP_L1_DCACHE | P4_CACHE_MAP_L2,
+                                       (unsigned long)addr, len);
+
+    p4_fence_rw();
+    return success;
+}
+
+/*
+ * The cache-off window of the flash write path (kernel_flashrw.c): the L1
+ * data cache of internal memory written back, the L2 suspended and the
+ * branch predictor off, so that nothing is fetched from flash while the
+ * controller is busy. The token holds the L2 autoload state and the
+ * predictor bits for krnP4CacheOn(). The caller has parked the other hart
+ * and masked interrupts.
+ */
+#define P4_ROM_CACHE_SUSPEND_L2     0x4FC00508UL
+#define P4_ROM_CACHE_RESUME_L2      0x4FC0050CUL
+typedef uint32_t (*rom_cache_suspend_t)(void);
+typedef void (*rom_cache_resume_t)(uint32_t autoload);
+#define P4_MHCR             0x7C1
+#define P4_MHCR_PREDICTOR   ((1UL << 4) | (1UL << 5) | (1UL << 12))
+#define P4_CACHE_AUTOLOAD   (1UL << 0)
+
+P4_SRAMCODE unsigned long krnP4CacheOff(void)
+{
+    rom_cache_all_t wb_all = (rom_cache_all_t)P4_ROM_CACHE_WRITEBACK_ALL;
+    rom_cache_suspend_t suspend = (rom_cache_suspend_t)P4_ROM_CACHE_SUSPEND_L2;
+    unsigned long predictor;
+
+    asm volatile("csrr %0, %1" : "=r"(predictor) : "i"(P4_MHCR) : "memory");
+    asm volatile("csrc %0, %1" :: "i"(P4_MHCR), "r"(P4_MHCR_PREDICTOR));
+
+    /*
+     * The internal memory L1 data cache first, and only that one. PSRAM is
+     * live, and its lines are held in the L2 that is about to stop
+     * answering; an auto-writeback landing in that gap is the documented
+     * way this hangs.
+     */
+    wb_all(P4_CACHE_MAP_L1_DCACHE);
+
+    return (suspend() & P4_CACHE_AUTOLOAD) |
+           (predictor & P4_MHCR_PREDICTOR);
+}
+
+P4_SRAMCODE void krnP4CacheOn(unsigned long token)
+{
+    rom_cache_resume_t resume = (rom_cache_resume_t)P4_ROM_CACHE_RESUME_L2;
+
+    resume((uint32_t)(token & P4_CACHE_AUTOLOAD));
+
+    asm volatile("csrs %0, %1" ::
+                 "i"(P4_MHCR), "r"(token & P4_MHCR_PREDICTOR));
+}

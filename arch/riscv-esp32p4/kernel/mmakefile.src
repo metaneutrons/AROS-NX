@@ -48,6 +48,8 @@ CFILES := \
         kernel_fdt \
         kernel_elf \
         kernel_flash \
+        kernel_flashrw \
+        flashdisk_partitions \
         kernel_native \
         kernel_quiesce \
         kernel_ram \
@@ -67,11 +69,12 @@ CFILES := \
 AFILES := \
         startup \
         reset_stack \
-        secondary_smp
+        secondary_smp \
+        sramstack
 
+CFILES += flash_ab_layout
 ifeq ($(P4_FLASH_LAYOUT),ab)
-CFILES += flash_ab_layout flash_ab_boot
-AFILES += sramstack
+CFILES += flash_ab_boot flash_ab_update
 endif
 
 # P4_DISPLAY_TESTCARD=1: colour bars on the boot surface instead of black,
@@ -100,6 +103,11 @@ USER_INCLUDES := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR)
 # offsets (riscv-native's tls.h)
 USER_AFLAGS := $(PRIV_KERNEL_INCLUDES) -I$(GENINCDIR)
 USER_CPPFLAGS := -D__AROS_EXEC_LIBRARY__ $(P4_BOARD_CPPFLAGS) $(P4_DEBUG_CPPFLAGS)
+ifneq ($(strip $(P4_FLASHDISK_CONFIG)),)
+USER_CPPFLAGS += -DP4_FLASHDISK_CONFIG='"$(abspath $(P4_FLASHDISK_CONFIG))"'
+endif
+P4_FLASHDISK_BOOTPRI ?= 5
+USER_CPPFLAGS += -DP4_FLASHDISK_BOOTPRI=$(P4_FLASHDISK_BOOTPRI)
 
 # With compiler=kernel, %build_archspecific compiles with KERNEL_CFLAGS,
 # which are only USER_CFLAGS: without this line the port's kernel code is

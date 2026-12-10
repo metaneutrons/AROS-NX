@@ -452,8 +452,22 @@ void kernel_cstart(unsigned long hartid, void *fdt)
     if (!__esp32p4_psram_size && krnP4ABStop("A/B boot requires PSRAM"))
         krnP4ABWaitForReset();
 #endif
+    krnP4FlashSurvey();
     if (__esp32p4_psram_size)
         (void)krnP4PublishPSRAM(krnP4LoadBSP());
+
+#ifdef P4_FLASH_LAYOUT_AB
+    {
+        /* The slots the flash update path writes to (kernel_flashrw.c) */
+        struct P4ABLayout layout;
+
+        if (krnP4ABLayout(&layout) != P4_AB_LAYOUT_OK ||
+            !krnP4OtaBoot(&layout))
+            krnP4PutStr("[flash] no A/B layout for updates\n");
+    }
+#endif
+    /* The flash volumes flashdisk.device offers */
+    krnP4FlashDiskInit();
 
     krnStartExec();
 
