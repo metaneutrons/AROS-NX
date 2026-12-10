@@ -61,7 +61,7 @@ int p4_hosted_config_encode(const struct p4_hosted_init *init,
         init->chip_id != P4_HOSTED_INIT_CHIP_ESP32C6 ||
         (init->capabilities & P4_HOSTED_INIT_CAP_WLAN_SDIO) == 0 ||
         ((init->present & P4_HOSTED_INIT_HAS_TEST_RAW_TP) != 0 &&
-         init->test_raw_tp != 0) ||
+         (init->test_raw_tp & (uint8_t)~P4_HOSTED_INIT_TEST_RAW_TP_CAPABLE) != 0) ||
         capacity < P4_HOSTED_CONFIG_FRAME_SIZE)
         return 0;
 

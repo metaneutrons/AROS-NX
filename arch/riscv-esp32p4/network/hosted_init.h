@@ -33,6 +33,11 @@
 #define P4_HOSTED_INIT_CHIP_ESP32C5 0x17u
 
 #define P4_HOSTED_INIT_CAP_WLAN_SDIO 0x01u
+/* Tag 0x13 bit 0: the peer can run the raw-throughput test. esp-hosted 3.x
+ * advertises it whenever the test is compiled in, but starts the test only
+ * when the host asks for it in config tag 0x47, which we always send as 0.
+ * Any other bit still refuses the peer. */
+#define P4_HOSTED_INIT_TEST_RAW_TP_CAPABLE 0x01u
 
 enum p4_hosted_init_present {
     P4_HOSTED_INIT_HAS_CAPABILITIES = 1u << 0,
