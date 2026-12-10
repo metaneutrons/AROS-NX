@@ -11,6 +11,7 @@ TEST_DIR = pathlib.Path(__file__).resolve().parent
 REPO = TEST_DIR.parents[5]
 DWMAC = REPO / "workbench/devs/networks/dwmac"
 FDT_DIR = REPO / "arch/riscv-all/linklibs/fdt"
+KERNEL_FDT = REPO / "arch/riscv-esp32p4/kernel/kernel_fdt.c"
 INCLUDE = TEST_DIR / "include"
 
 
@@ -50,6 +51,21 @@ def main():
     with tempfile.TemporaryDirectory(prefix="dwmac-discovery-") as temp_name:
         temp = pathlib.Path(temp_name)
         output = temp / "discovery_test"
+        sources = [
+            str(DWMAC / "dwmac_dt.c"),
+            str(FDT_DIR / "fdt.c"),
+            str(TEST_DIR / "discovery_test.c"),
+        ]
+        defines = []
+        # Check the tree the ESP32-P4 kernel builds at boot as well
+        if KERNEL_FDT.exists():
+            generated = temp / "kernel_fdt_host.c"
+            source = KERNEL_FDT.read_text()
+            source = source.replace('#include "hardware.h"', '#include "p4_stub.h"')
+            source = source.replace('#include "kernel_intern.h"', '')
+            generated.write_text(source)
+            sources.insert(2, str(generated))
+            defines.append("-DDWMAC_TEST_KERNEL_FDT")
         run([
             compiler,
             "-std=gnu99",
@@ -60,9 +76,8 @@ def main():
             "-I", str(FDT_DIR / "include"),
             "-I", str(TEST_DIR),
             "-include", str(TEST_DIR / "support.h"),
-            str(DWMAC / "dwmac_dt.c"),
-            str(FDT_DIR / "fdt.c"),
-            str(TEST_DIR / "discovery_test.c"),
+            *defines,
+            *sources,
             "-o", str(output),
         ])
 

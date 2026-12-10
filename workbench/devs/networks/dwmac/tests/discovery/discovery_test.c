@@ -7,6 +7,10 @@
 
 #include <aros/kernel.h>
 
+#ifdef DWMAC_TEST_KERNEL_FDT
+extern void *krnP4BuildFDT(void);
+#endif
+
 static struct TagItem bootInfo[2];
 static IPTR mappedPhysical;
 static IPTR mappedVirtual;
@@ -170,6 +174,9 @@ static void test_file(const char *path, BOOL success, BOOL gmac3,
 int main(int argc, char **argv)
 {
     APTR baseline;
+#ifdef DWMAC_TEST_KERNEL_FDT
+    APTR generated;
+#endif
 
     if (argc != 25)
     {
@@ -181,6 +188,16 @@ int main(int argc, char **argv)
                 "SHORT EXTERNALPHY MALFORMEDPHY MIIDEFAULT NESTED SHORTWINDOW\n");
         return 2;
     }
+
+#ifdef DWMAC_TEST_KERNEL_FDT
+    generated = krnP4BuildFDT();
+    if (!generated)
+    {
+        fprintf(stderr, "kernel P4 DT generation failed\n");
+        return 1;
+    }
+    expect_p4_baseline(generated);
+#endif
 
     baseline = read_file(argv[1]);
     expect_p4_baseline(baseline);
