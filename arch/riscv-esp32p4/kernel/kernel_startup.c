@@ -93,6 +93,22 @@ static struct TagItem *krnPrepareBootTags(void)
     tag->ti_Tag  = KRN_BootLoader;
     tag->ti_Data = (IPTR)"ESP32-P4 ROM";
     tag++;
+#ifdef P4_CMDLINE
+    /*
+     * The kernel command line, which this platform has no firmware source
+     * for: there is no bootloader to be handed one by and no NVS entry is
+     * read yet, so the only honest place for it is the build.
+     *
+     * bootloader.resource splits this on whitespace into the argument list
+     * dosboot reads, so the words here are the boot arguments.  It matters
+     * which: `nomonitors nocomposition` together are what let dos.library
+     * skip C:AROSMonDrvs, which does not exist in the flash package, and
+     * `econsole` is what gives it a console when no display driver does.
+     */
+    tag->ti_Tag  = KRN_CmdLine;
+    tag->ti_Data = (IPTR)P4_CMDLINE;
+    tag++;
+#endif
     if (__ks_debuginfo)
     {
         tag->ti_Tag  = KRN_DebugInfo;

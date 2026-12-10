@@ -107,6 +107,11 @@ ifneq ($(strip $(P4_FLASHDISK_CONFIG)),)
 USER_CPPFLAGS += -DP4_FLASHDISK_CONFIG='"$(abspath $(P4_FLASHDISK_CONFIG))"'
 endif
 P4_FLASHDISK_BOOTPRI ?= 5
+# A/B boots its system from the SD card: dosboot takes the first
+# partition of the card, ahead of the flash volumes.
+ifeq ($(P4_FLASH_LAYOUT),ab)
+USER_CPPFLAGS += -DP4_CMDLINE='"bootdevice=SDCARD0P0"'
+endif
 USER_CPPFLAGS += -DP4_FLASHDISK_BOOTPRI=$(P4_FLASHDISK_BOOTPRI)
 
 # With compiler=kernel, %build_archspecific compiles with KERNEL_CFLAGS,
@@ -179,7 +184,7 @@ P4_LDSCRIPT := ldscript-xip.lds
 ifeq ($(P4_FLASH_LAYOUT),ab)
 OTA_BSP_OBJECT := $(OSGENDIR)/boot/ota-bsp.o
 
-$(OTA_BSP_OBJECT): $(AROSARCHDIR)/aros-bsp.pkg $(SRCDIR)/$(CURDIR)/mmakefile.src
+$(OTA_BSP_OBJECT): $(AROSARCHDIR)/aros-bsp$(P4_BSP_SUFFIX).pkg $(SRCDIR)/$(CURDIR)/mmakefile.src
 	%mkdirs_q $(OSGENDIR)/boot
 	@$(TARGET_OBJCOPY) -I binary -O elf32-littleriscv -B riscv \
 	    --rename-section .data=.p4_bsp,alloc,load,readonly,data,contents "$<" "$@"
