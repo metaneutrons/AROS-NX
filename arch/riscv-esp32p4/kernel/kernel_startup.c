@@ -323,15 +323,6 @@ static void krnStartExec(void)
     InitCode(RTF_SINGLETASK, 0);
     InitCode(RTF_COLDSTART, 0);
     krnP4PutStr("[exec]   cold-start residents initialized\n");
-#ifdef P4_FLASH_LAYOUT_AB
-    /* Both are mandatory residents in the board's BSP package. Presence
-     * on Exec's lists means their initialization published each module. */
-    Forbid();
-    int bsp_ready = FindName(&SysBase->ResourceList, "bootloader.resource") &&
-                    FindName(&SysBase->LibList, "expansion.library");
-    Permit();
-    krnP4ABReady(bsp_ready);
-#endif
 }
 
 void kernel_cstart(unsigned long hartid, void *fdt)

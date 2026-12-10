@@ -127,6 +127,21 @@ AROS_UFH3(static APTR, canary_init,
     unsigned int hart;
     ULONG online;
 
+#ifdef P4_FLASH_LAYOUT_AB
+    {
+        /* Both are mandatory residents in the board's BSP package and have
+         * higher priorities than this one. Presence on Exec's lists means
+         * their initialization published each module. */
+        int bsp_ready;
+
+        Forbid();
+        bsp_ready = FindName(&SysBase->ResourceList, "bootloader.resource") &&
+                    FindName(&SysBase->LibList, "expansion.library");
+        Permit();
+        krnP4ABReady(bsp_ready);
+    }
+#endif
+
     if (!krnWdtArmed())
     {
 #ifdef P4_FLASH_LAYOUT_AB
@@ -164,7 +179,12 @@ AROS_UFH3(static APTR, canary_init,
     AROS_USERFUNC_EXIT
 }
 
-/* Start once Exec and the higher-priority timer resident are initialized. */
+/*
+ * Start once Exec and the higher-priority timer resident are initialized,
+ * and before dosboot (-50): a package that carries DOS boots from dosboot's
+ * initialization, which does not return, so a lower priority would never be
+ * reached on such a system.
+ */
 const struct Resident krnP4WdtCanaryResident =
 {
     RTC_MATCHWORD,
@@ -173,7 +193,7 @@ const struct Resident krnP4WdtCanaryResident =
     RTF_COLDSTART,
     1,
     NT_TASK,
-    -124,
+    -49,
     "esp32p4 watchdog canary",
     "esp32p4 watchdog canary 1.0",
     &canary_init
