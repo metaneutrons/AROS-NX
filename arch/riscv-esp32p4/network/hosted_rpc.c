@@ -7,11 +7,13 @@ static int rpc_id_matches_type(uint32_t msg_type, uint32_t msg_id,
                                unsigned discovery)
 {
     switch (msg_type) {
+    /* 387/643 is FeatureControl, used only to switch the Bluetooth
+     * controller; the rest of the v2 extension range stays refused. */
     case P4_HOSTED_RPC_TYPE_REQUEST:
-        return (msg_id > 256u && msg_id < 350u) ||
+        return (msg_id > 256u && msg_id < 350u) || msg_id == 387u ||
                (discovery && msg_id == 350u);
     case P4_HOSTED_RPC_TYPE_RESPONSE:
-        return (msg_id > 512u && msg_id < 606u) ||
+        return (msg_id > 512u && msg_id < 606u) || msg_id == 643u ||
                (discovery && msg_id == 606u);
     case P4_HOSTED_RPC_TYPE_EVENT:
         return msg_id > 768u && msg_id < 777u;
@@ -142,6 +144,7 @@ static int is_rpc_payload_field(uint32_t field, unsigned discovery)
     return (field > 256u && field < 350u) ||
            (field > 512u && field < 606u) ||
            (field > 768u && field < 777u) ||
+           field == 387u || field == 643u ||
            (discovery && (field == 350u || field == 606u));
 }
 

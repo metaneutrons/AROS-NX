@@ -63,7 +63,7 @@ int p4_hosted_pending_request_supported(uint32_t request_id)
            (request_id >= 278u && request_id <= 284u) ||
            (request_id >= 286u && request_id <= 289u) ||
            request_id == 294u || (request_id >= 297u && request_id <= 298u) ||
-           request_id == 270u || request_id == 313u;
+           request_id == 270u || request_id == 313u || request_id == 387u;
 }
 
 static int request_id_valid(uint32_t request_id)
@@ -343,6 +343,7 @@ static int valid_inbox_envelope(const struct p4_hosted_inbox_item *item,
         return item->msg_id >= 769u && item->msg_id <= 776u;
     if (item->msg_type == P4_HOSTED_RPC_TYPE_RESPONSE)
         return ((item->msg_id >= 513u && item->msg_id <= 605u) ||
+                item->msg_id == 643u ||
                 (discovery && item->msg_id == DISCOVERY_RESPONSE_ID)) &&
                item->uid != 0u;
     return 0;

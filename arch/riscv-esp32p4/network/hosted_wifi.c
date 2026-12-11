@@ -224,6 +224,23 @@ int p4_hosted_wifi_set_storage_ram_request(uint32_t uid, uint8_t *bytes,
                           NULL, 0u, bytes, capacity, written);
 }
 
+int p4_hosted_bt_feature_request(uint32_t uid, uint8_t command,
+                                 uint8_t *bytes, size_t capacity,
+                                 size_t *written)
+{
+    /* Rpc_Req_FeatureControl { feature = 1 (Bluetooth), command = 2 }. */
+    uint8_t body[4] = { 0x08u, 0x01u, 0x10u, 0x00u };
+
+    if (command != P4_HOSTED_BT_COMMAND_INIT &&
+        command != P4_HOSTED_BT_COMMAND_ENABLE &&
+        command != P4_HOSTED_BT_COMMAND_DISABLE)
+        return 0;
+    body[3] = command;
+    return encode_request(P4_HOSTED_FEATURE_CONTROL_REQUEST, uid,
+                          body, sizeof body, NULL, 0u,
+                          bytes, capacity, written);
+}
+
 int p4_hosted_wifi_set_ps_none_request(uint32_t uid, uint8_t *bytes,
                                       size_t capacity, size_t *written)
 {
@@ -335,7 +352,8 @@ static int supported_request_id(uint32_t request_id)
            request_id == WIFI_REQ_SET_PROTOCOL ||
            request_id == WIFI_REQ_GET_PROTOCOL ||
            request_id == WIFI_REQ_SET_STORAGE ||
-           request_id == WIFI_REQ_SET_PS;
+           request_id == WIFI_REQ_SET_PS ||
+           request_id == P4_HOSTED_FEATURE_CONTROL_REQUEST;
 }
 
 int p4_hosted_wifi_get_sta_protocol_response(const struct p4_hosted_rpc *rpc,

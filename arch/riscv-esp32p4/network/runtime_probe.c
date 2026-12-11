@@ -222,7 +222,8 @@ static void wifi_device_detach(struct P4WifiBase *base, APTR client)
 
 static BOOL wifi_hci_firmware_has_bt(const struct P4WifiBase *base);
 
-static BOOL wifi_hci_transport_up(const struct P4WifiBase *base)
+/* The Wi-Fi session is up and its firmware carries HCI over SDIO. */
+static BOOL wifi_hci_link_up(const struct P4WifiBase *base)
 {
     return base->ready && base->runtime && base->owner_task &&
            (base->maintenance_state == P4_WIFI_MAINT_IDLE ||
@@ -230,17 +231,24 @@ static BOOL wifi_hci_transport_up(const struct P4WifiBase *base)
            wifi_hci_firmware_has_bt(base);
 }
 
+static BOOL wifi_hci_transport_up(const struct P4WifiBase *base)
+{
+    return wifi_hci_link_up(base) && base->hci_bt_state == P4_WIFI_BT_ON;
+}
+
 /* Caller holds client_lock. A C6 image without HCI over SDIO never answers
- * HCI, so the client is stopped instead of left waiting. */
+ * HCI, so the client is stopped instead of left waiting. While the
+ * controller is still off, the owner publishes ready once it has enabled it
+ * (wifi_owner_bt_service). */
 static void wifi_hci_ready(struct P4WifiBase *base)
 {
     if (!base->hci_client || !base->hci_callbacks)
         return;
-    if (wifi_hci_firmware_has_bt(base)) {
-        base->hci_callbacks->ready(base->hci_client);
-    } else {
+    if (!wifi_hci_firmware_has_bt(base)) {
         bug("[BT] C6 firmware has no HCI over SDIO\n");
         base->hci_callbacks->stopped(base->hci_client);
+    } else if (base->hci_bt_state == P4_WIFI_BT_ON) {
+        base->hci_callbacks->ready(base->hci_client);
     }
 }
 
@@ -289,6 +297,10 @@ static void wifi_device_hci_detach(struct P4WifiBase *base, APTR client)
     if (base->hci_client == client) {
         base->hci_client = NULL;
         base->hci_callbacks = NULL;
+        /* A failed enable is retried for the next client; the owner turns
+         * an enabled controller off on its next pass. */
+        if (base->hci_bt_state == P4_WIFI_BT_FAILED)
+            base->hci_bt_state = P4_WIFI_BT_OFF;
     }
     ReleaseSemaphore(&base->client_lock);
 }
@@ -1010,6 +1022,7 @@ struct wifi_owner_control {
     uint8_t request[256];
     uint32_t uid;
     int32_t status;
+    uint8_t bt_command;
     struct p4_hosted_wifi_protocol wifi_protocol;
     unsigned association_reply_valid;
     unsigned init_attempted, start_attempted, startup_ok, cleanup_ok;
@@ -1692,6 +1705,10 @@ static int wifi_owner_request(struct wifi_probe_context *context,
     else if (id == 283u)
         encoded = p4_hosted_association_disconnect_request(control->uid,
             control->request, sizeof(control->request), &written);
+    else if (id == P4_HOSTED_FEATURE_CONTROL_REQUEST)
+        encoded = p4_hosted_bt_feature_request(control->uid,
+            control->bt_command, control->request,
+            sizeof(control->request), &written);
     else
         encoded = p4_hosted_wifi_simple_request(id, control->uid,
             control->request, sizeof(control->request), &written);
@@ -1822,6 +1839,50 @@ static int wifi_owner_request(struct wifi_probe_context *context,
         return 0;
     }
     return control->status == 0;
+}
+
+/* One Bluetooth FeatureControl exchange; TRUE when the C6 reports success. */
+static BOOL wifi_owner_bt_command(struct wifi_device_runtime *runtime,
+                                  uint8_t command)
+{
+    runtime->control->bt_command = command;
+    return wifi_owner_request(runtime->context, runtime->owner,
+        runtime->control, runtime->fifo, runtime->checksum,
+        P4_HOSTED_FEATURE_CONTROL_REQUEST, 2000000UL) != 0;
+}
+
+/* Owner task, caller holds client_lock. Turns the C6 Bluetooth controller on
+ * while an HCI client is attached and off once none is. Runs only between
+ * RPC exchanges, so it never interleaves with a Wi-Fi request. */
+static void wifi_owner_bt_service(struct P4WifiBase *base,
+                                  struct wifi_device_runtime *runtime)
+{
+    BOOL wanted = base->hci_client && base->hci_callbacks;
+
+    if (!wifi_hci_link_up(base) ||
+        (wanted ? base->hci_bt_state != P4_WIFI_BT_OFF
+                : base->hci_bt_state != P4_WIFI_BT_ON) ||
+        runtime->owner->pending_active || runtime->owner->ids.active_uid ||
+        runtime->owner->partial_active || runtime->fifo->busy)
+        return;
+    if (!wanted) {
+        if (!wifi_owner_bt_command(runtime, P4_HOSTED_BT_COMMAND_DISABLE))
+            bug("[BT] controller disable failed status=%ld\n",
+                (long)runtime->control->status);
+        base->hci_bt_state = P4_WIFI_BT_OFF;
+        return;
+    }
+    if (!wifi_owner_bt_command(runtime, P4_HOSTED_BT_COMMAND_INIT) ||
+        !wifi_owner_bt_command(runtime, P4_HOSTED_BT_COMMAND_ENABLE)) {
+        bug("[BT] controller enable failed status=%ld\n",
+            (long)runtime->control->status);
+        base->hci_bt_state = P4_WIFI_BT_FAILED;
+        base->hci_callbacks->stopped(base->hci_client);
+        return;
+    }
+    base->hci_bt_state = P4_WIFI_BT_ON;
+    bug("[BT] controller enabled\n");
+    base->hci_callbacks->ready(base->hci_client);
 }
 
 #if defined(P4_WIFI_ASSOC_DIAGNOSTICS) && P4_WIFI_ASSOC_DIAGNOSTICS
@@ -4404,6 +4465,8 @@ static void wifi_owner_service(struct wifi_probe_context *context,
                     base->callbacks->service(base->client, base);
                     runtime.servicing = FALSE;
                 }
+                if (maintenance == 1)
+                    wifi_owner_bt_service(base, &runtime);
                 if (maintenance == 1 && base->hci_client &&
                     base->hci_callbacks) {
                     runtime.servicing = TRUE;
@@ -4490,6 +4553,8 @@ static void wifi_owner_service(struct wifi_probe_context *context,
     p4host_zero(&base->observed_ap, sizeof(base->observed_ap));
     p4host_zero(&base->confirmed_ap, sizeof(base->confirmed_ap));
     base->runtime = NULL;
+    /* A new session starts with a reset coprocessor. */
+    base->hci_bt_state = P4_WIFI_BT_OFF;
     context->accepted_profile = 0;
     context->accepted_generation = 0;
     context->accepted_revision = 0;
@@ -5359,6 +5424,7 @@ static int P4Wifi_Init(LIBBASETYPEPTR P4WifiBase)
     P4WifiBase->hci_send = wifi_device_hci_send;
     P4WifiBase->hci_client = NULL;
     P4WifiBase->hci_callbacks = NULL;
+    P4WifiBase->hci_bt_state = P4_WIFI_BT_OFF;
     P4WifiBase->ready = FALSE;
     P4WifiBase->owner_finished = FALSE;
     P4WifiBase->runtime = NULL;

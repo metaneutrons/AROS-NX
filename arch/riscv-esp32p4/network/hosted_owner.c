@@ -668,6 +668,7 @@ static int owner_valid_response(const struct p4_hosted_inbox_item *item,
     return item->payload_size <= P4_HOSTED_RPC_MAX_SIZE &&
            item->msg_type == P4_HOSTED_RPC_TYPE_RESPONSE &&
            ((item->msg_id >= 513u && item->msg_id <= 605u) ||
+            item->msg_id == 643u ||
             (discovery && item->msg_id == 606u)) && item->uid != 0u;
 }
 

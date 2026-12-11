@@ -69,6 +69,17 @@ int p4_hosted_wifi_set_storage_ram_request(uint32_t uid, uint8_t *bytes,
  * the AP does not buffer frames until the next beacon wake-up. */
 int p4_hosted_wifi_set_ps_none_request(uint32_t uid, uint8_t *bytes,
                                       size_t capacity, size_t *written);
+/* FeatureControl (387) for the Bluetooth feature: BT_Init (1), BT_Enable (3)
+ * or BT_Disable (4). The coprocessor treats each as a no-op when the
+ * controller is already in that state. Reply status via
+ * p4_hosted_wifi_status_response. */
+#define P4_HOSTED_FEATURE_CONTROL_REQUEST 387u
+#define P4_HOSTED_BT_COMMAND_INIT 1u
+#define P4_HOSTED_BT_COMMAND_ENABLE 3u
+#define P4_HOSTED_BT_COMMAND_DISABLE 4u
+int p4_hosted_bt_feature_request(uint32_t uid, uint8_t command,
+                                 uint8_t *bytes, size_t capacity,
+                                 size_t *written);
 /* Legacy WifiSetProtocol(297)/WifiGetProtocol(298), fixed to STA interface
  * zero. The B/G/N profile sets the exact legacy bitmap 7 and does not change
  * the generic radio default unless its build policy explicitly calls these. */

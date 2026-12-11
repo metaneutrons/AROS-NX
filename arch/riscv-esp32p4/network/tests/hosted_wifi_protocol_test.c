@@ -202,9 +202,57 @@ static int test_set_storage_ram(void)
     return 1;
 }
 
+static int test_bt_feature_control(void)
+{
+    uint8_t bytes[64];
+    const uint8_t init[] = {0x08u, 0x01u, 0x10u, 0x01u},
+        enable[] = {0x08u, 0x01u, 0x10u, 0x03u},
+        disable[] = {0x08u, 0x01u, 0x10u, 0x04u},
+        /* Rpc_Resp_FeatureControl echoes feature and command after resp. */
+        ok_reply[] = {0x08u, 0x00u, 0x10u, 0x01u, 0x18u, 0x03u},
+        fail_reply[] = {0x08u, 0x83u, 0x80u, 0x01u, 0x10u, 0x01u};
+    struct p4_hosted_rpc rpc;
+    size_t written = 0;
+    int32_t status = -1;
+
+    CHECK(p4_hosted_bt_feature_request(0x71u, P4_HOSTED_BT_COMMAND_INIT,
+                                       bytes, sizeof(bytes), &written));
+    CHECK(decode_request(bytes, written, 387u, 0x71u, init, sizeof(init)));
+    CHECK(p4_hosted_bt_feature_request(0x72u, P4_HOSTED_BT_COMMAND_ENABLE,
+                                       bytes, sizeof(bytes), &written));
+    CHECK(decode_request(bytes, written, 387u, 0x72u, enable, sizeof(enable)));
+    CHECK(p4_hosted_bt_feature_request(0x73u, P4_HOSTED_BT_COMMAND_DISABLE,
+                                       bytes, sizeof(bytes), &written));
+    CHECK(decode_request(bytes, written, 387u, 0x73u, disable,
+                         sizeof(disable)));
+    /* Counter-probes: deinit (2), feature-generic commands and zero uid. */
+    CHECK(!p4_hosted_bt_feature_request(0x74u, 2u, bytes, sizeof(bytes),
+                                        &written));
+    CHECK(!p4_hosted_bt_feature_request(0x74u, 5u, bytes, sizeof(bytes),
+                                        &written));
+    CHECK(!p4_hosted_bt_feature_request(0u, P4_HOSTED_BT_COMMAND_INIT,
+                                        bytes, sizeof(bytes), &written));
+
+    rpc.msg_type = P4_HOSTED_RPC_TYPE_RESPONSE;
+    rpc.msg_id = 643u;
+    rpc.uid = 0x72u;
+    rpc.payload = ok_reply;
+    rpc.payload_size = sizeof(ok_reply);
+    CHECK(p4_hosted_wifi_status_response(&rpc, 387u, 0x72u, &status));
+    CHECK(status == 0);
+    rpc.payload = fail_reply;
+    rpc.payload_size = sizeof(fail_reply);
+    CHECK(p4_hosted_wifi_status_response(&rpc, 387u, 0x72u, &status));
+    CHECK(status == 0x4003);
+    rpc.msg_id = 644u;
+    CHECK(!p4_hosted_wifi_status_response(&rpc, 387u, 0x72u, &status));
+    return 1;
+}
+
 int main(void)
 {
     if (!test_set_storage_ram() ||
+        !test_bt_feature_control() ||
         !test_legacy_sta_protocol_requests() ||
         !test_set_response_is_status_checked() ||
         !test_get_response_readback_fails_closed())

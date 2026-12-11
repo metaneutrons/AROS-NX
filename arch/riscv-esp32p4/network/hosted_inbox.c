@@ -61,7 +61,9 @@ static int valid_envelope(uint32_t msg_type, uint32_t msg_id,
     if (msg_type == P4_HOSTED_RPC_TYPE_EVENT)
         return msg_id >= 769u && msg_id <= 776u;
     if (msg_type == P4_HOSTED_RPC_TYPE_RESPONSE)
-        return msg_id >= 513u && msg_id <= 605u && uid != 0;
+        /* 643 answers FeatureControl (387), the Bluetooth switch. */
+        return ((msg_id >= 513u && msg_id <= 605u) || msg_id == 643u) &&
+               uid != 0;
     return 0;
 }
 

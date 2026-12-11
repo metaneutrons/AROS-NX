@@ -86,7 +86,15 @@ struct P4WifiBase
     /* Resource-private, under client_lock. */
     APTR hci_client;
     const struct p4_hci_callbacks *hci_callbacks;
+    /* Resource-private, under client_lock, changed by the owner only: the
+     * C6 Bluetooth controller runs only while an HCI client is attached. */
+    UBYTE hci_bt_state;
 };
+
+#define P4_WIFI_BT_OFF 0u
+#define P4_WIFI_BT_ON 1u
+/* Enabling failed; no retry until the client detaches. */
+#define P4_WIFI_BT_FAILED 2u
 
 /* Size a bridge must have for the client to use the HCI hooks. */
 #define P4_WIFI_HCI_BRIDGE_SIZE \
