@@ -2122,6 +2122,13 @@ static void bBringupStep(struct BtHWCore *hc)
             opcode = HC_OP_READ_LOCAL_COMMANDS;
             break;
         case HCB_READ_BUFFER_SIZE:
+            /* BR/EDR buffers; an LE-only controller (BR/EDR Not Supported
+               in its features) may reject the command, and its ACL limits
+               come from LE Read Buffer Size instead. */
+            if(!(bth->bth_Flags & BTHF_CLASSIC)) {
+                hc->hc_BringupStep++;
+                continue;
+            }
             opcode = HC_OP_READ_BUFFER_SIZE;
             break;
         case HCB_READ_BD_ADDR:
