@@ -220,18 +220,28 @@ static void wifi_device_detach(struct P4WifiBase *base, APTR client)
     ReleaseSemaphore(&base->client_lock);
 }
 
+static BOOL wifi_hci_firmware_has_bt(const struct P4WifiBase *base);
+
 static BOOL wifi_hci_transport_up(const struct P4WifiBase *base)
 {
     return base->ready && base->runtime && base->owner_task &&
            (base->maintenance_state == P4_WIFI_MAINT_IDLE ||
-            base->maintenance_state == P4_WIFI_MAINT_RELEASED);
+            base->maintenance_state == P4_WIFI_MAINT_RELEASED) &&
+           wifi_hci_firmware_has_bt(base);
 }
 
-/* Caller holds client_lock. */
+/* Caller holds client_lock. A C6 image without HCI over SDIO never answers
+ * HCI, so the client is stopped instead of left waiting. */
 static void wifi_hci_ready(struct P4WifiBase *base)
 {
-    if (base->hci_client && base->hci_callbacks)
+    if (!base->hci_client || !base->hci_callbacks)
+        return;
+    if (wifi_hci_firmware_has_bt(base)) {
         base->hci_callbacks->ready(base->hci_client);
+    } else {
+        bug("[BT] C6 firmware has no HCI over SDIO\n");
+        base->hci_callbacks->stopped(base->hci_client);
+    }
 }
 
 /* Caller holds client_lock. */
@@ -252,7 +262,11 @@ static BOOL wifi_device_hci_attach(struct P4WifiBase *base, APTR client,
      * this cannot be re-entered from the owner. */
     ObtainSemaphore(&base->client_lock);
     if (!base->hci_client) {
-        if (wifi_hci_transport_up(base)) {
+        if (base->ready && base->runtime && !wifi_hci_firmware_has_bt(base)) {
+            /* The firmware is known and has no Bluetooth: refuse now rather
+             * than register a client that would never become ready. */
+            bug("[BT] C6 firmware has no HCI over SDIO\n");
+        } else if (wifi_hci_transport_up(base)) {
             base->hci_client = client;
             base->hci_callbacks = callbacks;
             callbacks->ready(client);
@@ -1018,6 +1032,15 @@ struct wifi_device_runtime {
     BOOL scanning;
     const struct p4_hosted_init *init;
 };
+
+/* The INIT event's capability bits say whether this C6 image carries HCI. */
+static BOOL wifi_hci_firmware_has_bt(const struct P4WifiBase *base)
+{
+    const struct wifi_device_runtime *runtime = base->runtime;
+
+    return runtime && runtime->init &&
+           (runtime->init->capabilities & P4_HOSTED_INIT_CAP_BT_SDIO) != 0;
+}
 
 /* Separate lifetime lock: a SANA BeginIO caller can notify the owner while
  * it holds the unit lock. The owner never calls a client under this lock. */

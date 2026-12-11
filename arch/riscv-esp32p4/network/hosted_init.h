@@ -33,6 +33,9 @@
 #define P4_HOSTED_INIT_CHIP_ESP32C5 0x17u
 
 #define P4_HOSTED_INIT_CAP_WLAN_SDIO 0x01u
+/* ESP_BT_SDIO_SUPPORT: the firmware carries HCI over the SDIO link. Images
+ * built without Bluetooth (ESP-Hosted's default Wi-Fi example) leave it clear. */
+#define P4_HOSTED_INIT_CAP_BT_SDIO 0x04u
 /* Tag 0x13 bit 0: the peer can run the raw-throughput test. esp-hosted 3.x
  * advertises it whenever the test is compiled in, but starts the test only
  * when the host asks for it in config tag 0x47, which we always send as 0.
