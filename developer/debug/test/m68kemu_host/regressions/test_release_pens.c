@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 */
 #include <stdint.h>
 #include <stdio.h>
@@ -174,6 +173,7 @@ static LONG CloseWorkBench(void)
 #define m68k_sysrequest_cleanup(fixture_context) ((void)(fixture_context))
 #define m68k_port_twins_cleanup(fixture_context) ((void)(fixture_context))
 #define m68k_own_rps_cleanup(fixture_context) ((void)(fixture_context))
+#define m68k_gfxbase_cleanup(fixture_context) ((void)(fixture_context))
 #define m68k_pubscreen_list_release(fixture_context) ((void)(fixture_context))
 #define M68KEMU_MAX_TASKS 1
 #define DOS_FIB 1
@@ -190,6 +190,7 @@ static LONG CloseWorkBench(void)
 #define m68k_engine_close(fixture_context) ((void)(fixture_context))
 #define m68k_boopsi_cleanup(fixture_context) ((void)(fixture_context))
 #define m68k_bitmap_cleanup(fixture_context) ((void)(fixture_context))
+#define m68k_iffparse_cleanup(fixture_context) ((void)(fixture_context))
 #define M68KEmu_SegListsDone(fixture_context) ((void)(fixture_context))
 #define m68k_library_table_done(fixture_context) ((void)(fixture_context))
 static void FreeMem(void *fixture_memory, size_t fixture_size)

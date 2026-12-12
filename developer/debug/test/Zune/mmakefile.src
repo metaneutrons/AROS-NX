@@ -13,12 +13,15 @@ FILES  := test             \
           dtpic            \
           font             \
           string           \
+          stringplaceholder \
           numericbutton    \
           poplist          \
           popscreen        \
           crawling         \
           levelmeter       \
+          levelmeterlabel  \
           knob             \
+          lampflat         \
           texticonlist     \
           graph            \
           loginwindow      \
@@ -33,13 +36,14 @@ FILES  := test             \
           rexxunknown      \
           gaugeclip        \
           listdrag         \
+          listsort         \
           stepslider
 
 USER_CFLAGS := -I $(SRCDIR)/workbench/system/Wanderer/Classes
 
 EXEDIR := $(AROS_TESTS)/Zune
 
-#MM test-zune : includes linklibs workbench-classes-zune-busy workbench-classes-zune-flexgroup workbench-classes-zune-stepslider
+#MM test-zune : includes linklibs workbench-classes-zune-busy workbench-classes-zune-flexgroup workbench-classes-zune-lamp workbench-classes-zune-stepslider
 
 %build_progs mmake=test-zune \
     files=$(FILES) targetdir=$(EXEDIR)

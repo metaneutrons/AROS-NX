@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Host regression for Process->pr_CurrentDir projection (+0x98) and
     CurrentDir() live sync:
@@ -228,6 +227,7 @@ struct M68KEmuContext {
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
+    ULONG handle_releases[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;
     BOOL lock_read_refused_said;
     ULONG pc_ring[512];

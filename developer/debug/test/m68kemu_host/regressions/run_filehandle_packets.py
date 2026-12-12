@@ -95,7 +95,8 @@ def run(args, output):
     (output / 'accessors.inc').write_text(''.join(function(header, n) for n in accessors))
     (output / 'file-record.inc').write_text(file_record(header))
     runtime_text = runtime.read_text()
-    runtime_functions = ('m68k_bptr_out', 'm68k_bptr_in', 'm68k_bptr_drop', 'm68k_bptr_drop_native')
+    runtime_functions = ('m68k_bptr_out', 'm68k_bptr_in', 'handle_slot_release', 'm68k_bptr_drop',
+                         'm68k_bptr_drop_native')
     # the program's last hold on a lock slot ends through these, when the
     # tree has them (a lent lock or one a process still uses keeps its slot)
     if re.search(r'(?m)^static\s+void\s+lock_hold_end\s*\(', runtime_text):
@@ -109,7 +110,11 @@ def run(args, output):
     if 'thunk_dos_ErrorReport_m' in thunks.read_text():
         runtime_functions += ('m68k_lock_read', 'lock_refused_line', 'm68k_lock_read_refused')
     (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
-    (output / 'tags.inc').write_text(function(shadow, 'm68k_to_native_taglist'))
+    shadow_text = shadow.read_text(encoding='latin1')
+    typed = 'm68k_to_native_taglist_typed'
+    (output / 'tags.inc').write_text(
+        (function(shadow, typed) if re.search(r'(?m)^struct TagItem \*' + typed + r'\s*\(', shadow_text) else '') +
+        function(shadow, 'm68k_to_native_taglist'))
     task_source = tasks.read_text()
     carrier = ''.join(re.search(r'^static const char ' + n + r'\[\] = .+;$',
                                 task_source, re.M)[0] + '\n'

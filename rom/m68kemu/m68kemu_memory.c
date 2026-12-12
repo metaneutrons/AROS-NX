@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     m68kemu.library — full containment memory model
 */
@@ -143,8 +142,9 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
     M68KEmu_FreeNestCpus(ctx, &ctx->orphan);
     /* the engine goes after the last CPU and before the program's memory */
     m68k_engine_close(ctx);
-    /* system requesters the program left open, while their shadows resolve */
+    /* system requesters and IFF handles the program left open, while shadows resolve */
     m68k_sysrequest_cleanup(ctx);
+    m68k_iffparse_cleanup(ctx);
     /* visitor locks of a public screen list the program did not unlock */
     m68k_pubscreen_list_release(ctx);
     /* notifications the program left running would signal a port that is gone */
@@ -195,6 +195,7 @@ void M68KEmu_DestroyContext(struct M68KEmuContext *ctx)
         FreeVec(n);
     }
     m68k_own_rps_cleanup(ctx);
+    m68k_gfxbase_cleanup(ctx);
     M68KEmu_SegListsDone(ctx);         /* the records of the copies the program still holds */
     m68k_library_table_done(ctx);
     /* an engine that kept its domain still points into the memory and the map */
@@ -755,6 +756,8 @@ ULONG M68KEmu_SetupLibBase(struct M68KEmuContext *ctx, UWORD lib_id,
             shadow_sync(ctx, base_layout, base_addr, native);
             if (strcmp(name, "intuition.library") == 0)
                 m68k_publish_screens(ctx, base_addr, native);
+            else if (strcmp(name, "graphics.library") == 0)
+                m68k_publish_gfxbase(ctx, base_addr, native);
         }
         if (native)
             CloseLibrary(native);
@@ -961,7 +964,8 @@ ULONG M68KEmu_LoadHunksFromMemory(struct M68KEmuContext *ctx, UBYTE *data, LONG 
         else if (type == HUNK_RELOC32SHORT || type == HUNK_DREL32 || type == HUNK_RELRELOC32)
         {
             /* 16-bit counts, hunk numbers and offsets, padded to a long;
-               RELRELOC32 adds the distance to the target hunk */
+               RELRELOC32 adds the distance from the relocated longword to
+               the target hunk, as LoadSeg() does */
             const UBYTE *start = p;
             for (;;)
             {
@@ -983,7 +987,7 @@ ULONG M68KEmu_LoadHunksFromMemory(struct M68KEmuContext *ctx, UBYTE *data, LONG 
                         goto fail;
                     {
                         ULONG addr = hunk_addrs[i] + offset;
-                        ULONG add = type == HUNK_RELRELOC32 ? hunk_addrs[ref_hunk - first] - hunk_addrs[i]
+                        ULONG add = type == HUNK_RELRELOC32 ? hunk_addrs[ref_hunk - first] - addr
                                                             : hunk_addrs[ref_hunk - first];
                         m68k_write32(ctx, addr, m68k_read32(ctx, addr) + add);
                     }

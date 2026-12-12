@@ -100,7 +100,7 @@ def run(args, output):
                  'm68k_guest_write_guarded', 'm68k_write32')
     (output / 'accessors.inc').write_text(''.join(function(header, n) for n in accessors))
     (output / 'file-record.inc').write_text(file_record(header))
-    runtime_functions = ('m68k_bptr_out', 'm68k_lock_out', 'm68k_bptr_in',
+    runtime_functions = ('m68k_bptr_out', 'm68k_lock_out', 'm68k_bptr_in', 'handle_slot_release',
                          'm68k_bptr_drop', 'm68k_bptr_drop_native')
     # the program's last hold on a lock slot ends through these, when the
     # tree has them (a lent lock or one a process still uses keeps its slot)
@@ -117,6 +117,8 @@ def run(args, output):
     (output / 'handles.inc').write_text(''.join(function(runtime, n) for n in runtime_functions))
     (output / 'tags.inc').write_text(
         ''.join(function(tags, n) for n in ('item_ok', 'next_item', 'm68k_next_tag')) +
+        (function(shadow, 'm68k_to_native_taglist_typed')
+         if re.search(r'(?m)^struct TagItem \*m68k_to_native_taglist_typed\s*\(', shadow.read_text(encoding='latin1')) else '') +
         function(shadow, 'm68k_to_native_taglist'))
     task_source = tasks.read_text()
     carrier = ''.join(re.search(r'^static const char ' + n + r'\[\] = .+;$',

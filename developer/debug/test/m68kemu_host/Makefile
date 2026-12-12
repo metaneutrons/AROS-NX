@@ -177,6 +177,18 @@ test-requested-stack-sanitize:
 
 .PHONY: test-requested-stack test-requested-stack-sanitize
 
+# Stack fields of the root Process, children and native-only Processes.
+PROCESS_STACK_ARGS ?=
+test: test-process-stack
+
+test-process-stack:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_process_stack.py" --cc "$(CC)" $(PROCESS_STACK_ARGS)
+
+test-process-stack-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_process_stack.py" --cc "$(CC)" --sanitize $(PROCESS_STACK_ARGS)
+
+.PHONY: test-process-stack test-process-stack-sanitize
+
 # Process stream borrowing and translation: ordinary fixture in test, sanitizer optional.
 PROCESS_STREAMS_ARGS ?=
 test: test-process-streams
@@ -444,6 +456,18 @@ test-datatypes-rdt1-sanitize:
 
 .PHONY: test-datatypes-rdt1 test-datatypes-rdt1-sanitize
 
+# iffparse.library for a 68k program: the IFFHandle and its stream. Plain and sanitizer runs both in test.
+IFFPARSE_PROGRAM_ARGS ?=
+test: test-iffparse-program test-iffparse-program-sanitize
+
+test-iffparse-program:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_iffparse_program.py" --cc "$(CC)" $(IFFPARSE_PROGRAM_ARGS)
+
+test-iffparse-program-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_iffparse_program.py" --cc "$(CC)" --sanitize $(IFFPARSE_PROGRAM_ARGS)
+
+.PHONY: test-iffparse-program test-iffparse-program-sanitize
+
 PREFERENCES_FIELDS_ARGS ?=
 test: test-preferences-fields test-preferences-fields-sanitize
 
@@ -626,7 +650,7 @@ test-boopsi-gobj-capacity-sanitize:
 
 .PHONY: test-boopsi-gobj-capacity test-boopsi-gobj-capacity-sanitize
 
-# Native-width listview tag sentinels.
+# GadTools listview sentinels and numeric tag translation.
 GTLV_LABELS_ARGS ?=
 test: test-gtlv-labels test-gtlv-labels-sanitize
 
@@ -637,6 +661,18 @@ test-gtlv-labels-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_gtlv_labels.py" --cc "$(CC)" --sanitize $(GTLV_LABELS_ARGS)
 
 .PHONY: test-gtlv-labels test-gtlv-labels-sanitize
+
+# GadTools INTEGER_KIND and STRING_KIND StringInfo mirroring.
+GADTOOLS_STRINGINFO_ARGS ?=
+test: test-gadtools-stringinfo test-gadtools-stringinfo-sanitize
+
+test-gadtools-stringinfo:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gadtools_stringinfo.py" --cc "$(CC)" $(GADTOOLS_STRINGINFO_ARGS)
+
+test-gadtools-stringinfo-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gadtools_stringinfo.py" --cc "$(CC)" --sanitize $(GADTOOLS_STRINGINFO_ARGS)
+
+.PHONY: test-gadtools-stringinfo test-gadtools-stringinfo-sanitize
 
 # Font bridge (TextAttr/TTextAttr and TextFont names): ordinary fixture in test, sanitizer optional.
 FONT_BRIDGE_ARGS ?=
@@ -791,6 +827,18 @@ test-gfxbase-chiprev-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_gfxbase_chiprev.py" --cc "$(CC)" --sanitize $(GFXBASE_CHIPREV_ARGS)
 
 .PHONY: test-gfxbase-chiprev test-gfxbase-chiprev-sanitize
+
+# Guest GfxBase->DefaultFont TextFont shadow and OpenFont/CloseFont lifetime.
+GFXBASE_DEFAULTFONT_ARGS ?=
+test: test-gfxbase-defaultfont test-gfxbase-defaultfont-sanitize
+
+test-gfxbase-defaultfont:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gfxbase_defaultfont.py" --cc "$(CC)" $(GFXBASE_DEFAULTFONT_ARGS)
+
+test-gfxbase-defaultfont-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_gfxbase_defaultfont.py" --cc "$(CC)" --sanitize $(GFXBASE_DEFAULTFONT_ARGS)
+
+.PHONY: test-gfxbase-defaultfont test-gfxbase-defaultfont-sanitize
 
 # Guest DrawInfo from GetScreenDrawInfo(): its resolution and flags.
 DRAWINFO_SHADOW_ARGS ?=
@@ -1243,6 +1291,18 @@ test-initrequester-sanitize:
 
 .PHONY: test-initrequester test-initrequester-sanitize
 
+# OpenWorkBench() returns a 68k Screen shadow rather than a raw native pointer.
+OPENWORKBENCH_SHADOW_ARGS ?=
+test: test-openworkbench-shadow test-openworkbench-shadow-sanitize
+
+test-openworkbench-shadow:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_openworkbench_shadow.py" --cc "$(CC)" $(OPENWORKBENCH_SHADOW_ARGS)
+
+test-openworkbench-shadow-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_openworkbench_shadow.py" --cc "$(CC)" --sanitize $(OPENWORKBENCH_SHADOW_ARGS)
+
+.PHONY: test-openworkbench-shadow test-openworkbench-shadow-sanitize
+
 # Classic Requester conversion and lifetime.
 REQUEST_CLASSIC_ARGS ?=
 test: test-request-classic test-request-classic-sanitize
@@ -1289,3 +1349,15 @@ test-backfill-sanitize:
 	$(PYTHON) "$(TEST_DIR)/regressions/run_backfill.py" --cc "$(CC)" --sanitize $(BACKFILL_ARGS)
 
 .PHONY: test-backfill test-backfill-sanitize
+
+# GadTools FreeMenus() on attached strips and explicit menustrips[] ownership.
+MENU_STRIP_LIFECYCLE_ARGS ?=
+test: test-menu-strip-lifecycle test-menu-strip-lifecycle-sanitize
+
+test-menu-strip-lifecycle:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_menu_strip_lifecycle.py" --cc "$(CC)" $(MENU_STRIP_LIFECYCLE_ARGS)
+
+test-menu-strip-lifecycle-sanitize:
+	$(PYTHON) "$(TEST_DIR)/regressions/run_menu_strip_lifecycle.py" --cc "$(CC)" --sanitize $(MENU_STRIP_LIFECYCLE_ARGS)
+
+.PHONY: test-menu-strip-lifecycle test-menu-strip-lifecycle-sanitize

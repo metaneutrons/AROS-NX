@@ -120,6 +120,7 @@ struct M68KEmuContext
     ULONG num_handles;
     struct M68KFileHandle *files;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
+    ULONG handle_releases[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];   /* used by the tree that counts holds */
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     BOOL lock_refused_said;
@@ -230,6 +231,9 @@ static void m68k_context_hold(struct M68KEmuContext *c) { (void)c; }
 static void m68k_context_release(struct M68KEmuContext *c) { (void)c; }
 static void m68k_process_forget(struct M68KEmuContext *c, struct Task *t) { (void)c; (void)t; }
 static ULONG m68k_process_of(struct M68KEmuContext *c, struct Task *t) { (void)c; (void)t; return 0x900; }
+static void m68k_set_child_stack(struct M68KEmuContext *c, ULONG mproc, struct Task *t,
+                                 ULONG lower, ULONG upper)
+{ (void)c; (void)mproc; (void)t; (void)lower; (void)upper; }
 static char *proc_name(struct M68KEmuContext *c, ULONG data) { (void)c; (void)data; return NULL; }
 static APTR m68k_windowptr_in(struct M68KEmuContext *c, ULONG a) { (void)c; (void)a; abort(); } /* no NP_WindowPtr here */
 static ULONG m68k_next_tag(struct M68KEmuContext *c, ULONG *state)

@@ -18,6 +18,7 @@
 #include "driver.h"
 #include "eloop.h"
 
+#include <stddef.h>
 #include <exec/types.h>
 #include <exec/io.h>
 #include <exec/memory.h>
@@ -173,8 +174,9 @@ static int wpa_driver_sana2_scan(void *priv,
 	APTR pool;
 
 	if (drv->scanning) {
+		/* wpa_supplicant retries a scan that could not be started a
+		 * second later; waiting here would only block its event loop */
 		printf("[scan] MULTIPLE CONCURRENT SCAN REQUESTS!\n");
-		Delay(200);
 		return 1;
 	}
 
@@ -212,6 +214,10 @@ static int wpa_driver_sana2_scan(void *priv,
 		SendIO((APTR)request);
 		drv->scanning = 1;
 	}
+
+	/* The pool only goes with the request when the scan was sent */
+	if (err != 0)
+		DeletePool(pool);
 
 	return err;
 }
@@ -308,6 +314,9 @@ static struct wpa_scan_results * wpa_driver_sana2_get_scan_results(void *priv)
 					(UPINT)NULL, tag_lists[i]);
 				if (str != NULL) {
 					ssid_len = strlen((char *)str);
+					/* Only MAX_SSID_LEN bytes were allocated */
+					if (ssid_len > MAX_SSID_LEN)
+						ssid_len = MAX_SSID_LEN;
 					res->ie_len = ssid_len + 2;
 					ie[0] = 0;
 					ie[1] = ssid_len;
@@ -920,6 +929,7 @@ static void wpa_driver_sana2_deinit(void *priv)
 	if (drv->event_request != NULL) {
 		AbortIO((APTR)drv->event_request);
 		WaitIO((APTR)drv->event_request);
+		FreeVec(drv->event_request);
 	}
 
 	if (drv->scan_request != NULL) {
@@ -956,8 +966,8 @@ static void * wpa_driver_sana2_init(void *ctx, const char *ifname)
 	char *end, *p;
 	ULONG unit_no;
 	struct IOSana2Req *request, *eapol_request, *mlme_request;
-	struct NSDeviceQueryResult device_info =
-		{0, sizeof(struct NSDeviceQueryResult)};
+	/* New Style Devices fill in SizeAvailable; it must be 0 on entry. */
+	struct NSDeviceQueryResult device_info = {0};
 
 	drv = os_zalloc(sizeof(*drv));
 	if (drv == NULL)
@@ -1009,9 +1019,15 @@ static void * wpa_driver_sana2_init(void *ctx, const char *ifname)
 		request = drv->request;
 		((struct IOStdReq *)request)->io_Command = NSCMD_DEVICEQUERY;
 		((struct IOStdReq *)request)->io_Data = &device_info;
+		/* New Style Devices require the result buffer's size here. */
+		((struct IOStdReq *)request)->io_Length = sizeof(device_info);
 		if (DoIO((APTR)request) != 0)
 			err = 1;
-		else {
+		else if (device_info.SizeAvailable >=
+			offsetof(struct NSDeviceQueryResult, SupportedCommands)
+			+ sizeof(device_info.SupportedCommands)
+			&& device_info.SupportedCommands != NULL) {
+			/* Only a device that filled in the command list has one */
 			for (i = 0; device_info.SupportedCommands[i] != 0; i++)
 				if (device_info.SupportedCommands[i]
 					== S2_GETNETWORKS)

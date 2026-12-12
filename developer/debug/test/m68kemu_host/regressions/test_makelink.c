@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Host fixture for MakeLink's lock and string arguments.
 */
@@ -36,6 +35,7 @@ struct M68KEmuContext
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
+    ULONG handle_releases[M68KEMU_MAX_HANDLES];
 };
 
 struct M68KThunkEntry

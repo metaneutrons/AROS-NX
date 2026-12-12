@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     m68kemu_offsets.h — Named constants for m68k struct offsets, opcodes,
     and hardware constants used throughout the m68kemu codebase.
@@ -52,11 +51,16 @@
 
 /* The task's own field (exec/tasks.h). It has no row in the shadow layouts:
    the m68k one is the program's, the native one m68kemu's. */
+#define M68K_TC_SPREG               54
+#define M68K_TC_SPLOWER             58
+#define M68K_TC_SPUPPER             62
 #define M68K_TC_USERDATA            88
 
 /* ── Process struct offsets (m68k) ───────────────────────────────── */
 
 #define M68K_PR_SEGLIST             128
+#define M68K_PR_STACKSIZE           132
+#define M68K_PR_STACKBASE           144
 #define M68K_PR_CURRENTDIR          152
 #define M68K_PR_CIS                 156
 #define M68K_PR_COS                 160
@@ -109,7 +113,8 @@
 #define M68K_LIB_REVISION          22
 #define M68K_LIB_SUM               28
 
-/* GfxBase offset (m68k) */
+/* GfxBase offsets (m68k) */
+#define M68K_GB_DEFAULTFONT        154
 #define M68K_GB_CHIPREVBITS0       236
 
 /* ── NewWindow struct offsets (m68k) ─────────────────────────────── */
@@ -340,3 +345,4 @@
 #define M68K_SI_CLEFT               20
 #define M68K_SI_CTOP                22
 #define M68K_SI_LONGINT             28
+#define M68K_SIZEOF_STRINGINFO      36

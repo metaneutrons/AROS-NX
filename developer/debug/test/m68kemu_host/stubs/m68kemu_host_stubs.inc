@@ -16,6 +16,7 @@ void  m68k_chipset_close(struct M68KEmuContext *) {}
 void  m68k_paula_free(struct M68KEmuContext *) {}
 #endif
 void  m68k_publish_screens(struct M68KEmuContext *, ULONG, struct Library *) {}
+void  m68k_publish_gfxbase(struct M68KEmuContext *, ULONG, struct Library *) {}
 void  m68k_publish_base(struct M68KEmuContext *, ULONG, const char *) {}
 void  m68k_log(struct M68KEmuContext *, const char *, ...) {}
 ULONG m68k_bptr_out(struct M68KEmuContext *, BPTR b) { return (ULONG)(IPTR)b; }
@@ -30,6 +31,7 @@ void  m68k_input_cleanup(struct M68KEmuContext *) {}
 void  M68KEmu_GuestObjectsFreed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_own_rps_freed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_own_rps_cleanup(struct M68KEmuContext *) {}
+void  m68k_gfxbase_cleanup(struct M68KEmuContext *) {}
 #ifndef M68KEMU_HOST_CUSTOM_PORT_TWINS
 void  m68k_port_twins_freed(struct M68KEmuContext *, ULONG, ULONG) {}
 void  m68k_port_twins_cleanup(struct M68KEmuContext *) {}
@@ -38,6 +40,7 @@ void  m68k_bitmap_cleanup(struct M68KEmuContext *) {}
 void  m68k_sysrequest_cleanup(struct M68KEmuContext *) {}
 void  m68k_pens_cleanup(struct M68KEmuContext *) {}
 void  m68k_pubscreen_list_release(struct M68KEmuContext *) {}
+void  m68k_iffparse_cleanup(struct M68KEmuContext *) {}
 /* no math libraries here: M68KEmu_SetupLibBase() finds none of its own */
 const struct M68KLibThunkSet m68kemu_math_libs[] = { { NULL, NULL, 0 } };
 const ULONG m68kemu_math_libs_count = 0;
@@ -105,6 +108,8 @@ struct M68KTaskState *m68k_ts_find(struct M68KEmuContext *ctx, struct Task *task
 void  m68k_ts_main(struct M68KEmuContext *) {}
 void  m68k_chipset_wake_waiters(struct M68KEmuContext *) {}
 #endif
+ULONG m68k_process_of(struct M68KEmuContext *, struct Task *) { return 0; }
+void  m68k_task_stack(struct M68KEmuContext *, ULONG, struct Task *) {}
 void  m68k_ts_drop(struct M68KEmuContext *) {}
 void  m68k_input_task_end(struct M68KEmuContext *) {}
 void  m68k_program_stop(struct M68KEmuContext *ctx, BOOL fault)

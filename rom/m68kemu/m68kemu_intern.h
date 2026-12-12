@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
     m68kemu.library internals — full containment memory model
 */
 #ifndef M68KEMU_INTERN_H
@@ -14,6 +13,8 @@
 
 #include "m68kemu_chipset.h"
 #include "m68kemu_engine.h"            /* the interface of the optional engine (m68kemu_engine.c) */
+
+struct TextFont;
 
 struct M68KEmuLibBase
 {
@@ -35,6 +36,7 @@ struct M68KLibraryRecord
 #define M68KEMU_LIBBASE_SIZE    0x010000
 #define M68KEMU_HEAP_BASE       0x010400
 #define M68KEMU_STACK_SIZE      (64 * 1024)
+#define M68KEMU_CHILD_STACK_RESERVE 16  /* space above the entry return address */
 #define M68KEMU_ROM_BASE        0xF80000
 #define M68KEMU_ROM_SIZE        0x080000
 #define M68KEMU_ROM_END         (M68KEMU_ROM_BASE + M68KEMU_ROM_SIZE)
@@ -109,6 +111,7 @@ struct M68KTaskState
     struct MinNode node;                  /* on more_tasks when not in the table */
     struct Task *task;                    /* NULL: slot free */
     void   *cur_cpu;                      /* the CPU whose library call is running */
+    void   *run_cpu;                      /* the entry CPU, also visible while the task waits */
     void   *nest_cpu[M68KEMU_MAX_NEST];   /* CPUs for calls from native code into 68k code */
     UWORD   nest_depth;
     struct { ULONG m68k; APTR native; APTR obj; } msgstack[16];   /* methods passed to 68k dispatchers */
@@ -237,17 +240,19 @@ struct M68KEmuContext
 
     /* m68k Gadget <-> native copy (AddGList & co translate the list) */
     #define M68KEMU_MAX_GADGETS 256
-    struct { ULONG m68k; APTR native; UWORD gt; } gadmap[M68KEMU_MAX_GADGETS];  /* gt: GadTools kind + 1, GadTools owns the native one */
+    struct { ULONG m68k; APTR native; UWORD gt; ULONG msi; UWORD msi_maxc; STRPTR msi_buffer, msi_undo; } gadmap[M68KEMU_MAX_GADGETS];  /* gt: GadTools kind + 1, GadTools owns the native one */
     ULONG   num_gadmap;
     UWORD   num_requesters;     /* classic Requester twins in the shadow map */
     UWORD   num_ended_requesters;   /* of those, ended ones kept for queued messages */
 
     /* m68k Menu/MenuItem <-> native copy (SetMenuStrip translates the strip) */
-    #define M68KEMU_MAX_MENUITEMS 512
+    #define M68KEMU_MAX_MENUITEMS  512
+    #define M68KEMU_MAX_MENUSTRIPS 32
+    #define M68KEMU_MAX_GTMENUS    32
     struct { ULONG m68k; APTR native; UBYTE is_menu; } menumap[M68KEMU_MAX_MENUITEMS];
     ULONG   num_menumap;
-    struct { APTR window; APTR strip; } menustrips[8];
-    struct { ULONG m68k; APTR native; } gtmenus[16];   /* GadTools-built strips: native owned by gadtools */
+    struct { APTR window; APTR strip; BOOL owned; } menustrips[M68KEMU_MAX_MENUSTRIPS];
+    struct { ULONG m68k; APTR native; } gtmenus[M68KEMU_MAX_GTMENUS];   /* GadTools-built strips: native owned by gadtools */
 
     /* m68k IORequest <-> native twin (m68kemu_devices.c) */
     #define M68KEMU_MAX_IOREQS 64
@@ -377,6 +382,10 @@ struct M68KEmuContext
     #define M68KEMU_LOCK_OWNED     1
     #define M68KEMU_LOCK_BORROWED  2
     UBYTE   handle_lock[M68KEMU_MAX_HANDLES];
+    /* How many times each slot was released (m68k_bptr_drop and the lock
+       releases): a file or clipboard closed and reopened in the same slot
+       at the same native address is not taken for the one it replaced */
+    ULONG   handle_releases[M68KEMU_MAX_HANDLES];
     /* For an owned slot: how many times the program was given the lock
        and has not freed it yet. Native DOS can hand out the same lock
        for two holders (a handler that shares one lock structure between
@@ -416,7 +425,11 @@ struct M68KEmuContext
     LONG    exit_code;
     /* Shadow struct mapping: m68k addr <-> native ptr. The entry of a
        Process also keeps what m68k_process_streams() and m68k_process_curdir()
-       last wrote into its stream and pr_CurrentDir fields. */
+       last wrote into its stream and pr_CurrentDir fields. The entry of an
+       IFFHandle keeps in the first stream fields the iff_Stream last
+       carried in and in the second ones the stream that opened. The third
+       handle field records that slot's release count. An iffparse record
+       copy keeps its IFFHandle, type, id and size (m68kemu_thunks.c). */
     #define M68KEMU_MAX_SHADOWS 1024
     struct {
         ULONG m68k_addr; void *native_ptr; UWORD type;
@@ -425,6 +438,7 @@ struct M68KEmuContext
         ULONG stream_handle[3];
         UBYTE curdir_valid;
         BPTR  curdir_native;
+        ULONG child_stack_lower, child_stack_upper;   /* a 68k child's allocated stack */
     } shadow_map[M68KEMU_MAX_SHADOWS];
     UWORD num_shadows;
 
@@ -436,6 +450,9 @@ struct M68KEmuContext
     #define M68KEMU_MAX_OWNED_PORTS M68KEMU_MAX_SHADOWS
     struct MsgPort *owned_ports[M68KEMU_MAX_OWNED_PORTS];
     UWORD num_owned_ports;
+
+    /* OpenFont() reference held for the 68k GfxBase->DefaultFont shadow */
+    struct TextFont *default_font;
 
     /* Program name for GetProgramName */
     char    program_name[256];
@@ -610,6 +627,7 @@ void  m68k_port_twins_cleanup(struct M68KEmuContext *ctx);
 ULONG m68k_msg_from_native(struct M68KEmuContext *ctx, struct Message *m);
 void  m68k_reply(struct M68KEmuContext *ctx, ULONG mmsg);
 ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task);
+void  m68k_task_stack(struct M68KEmuContext *ctx, ULONG mtask, struct Task *task);
 ULONG M68KEmu_RunTask(struct M68KEmuContext *ctx, ULONG entry, ULONG stacktop, const ULONG regs[15]);
 ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native);
 void  m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native);
@@ -617,6 +635,8 @@ ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg);
 void  m68k_watchdog_stop(struct M68KEmuContext *ctx);
 /* m68kemu_thunks.c */
 void  m68k_publish_screens(struct M68KEmuContext *ctx, ULONG ib, struct Library *native);
+void  m68k_publish_gfxbase(struct M68KEmuContext *ctx, ULONG gb, struct Library *native);
+void  m68k_gfxbase_cleanup(struct M68KEmuContext *ctx);
 void  m68k_own_rps_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end);
 void  m68k_own_rps_cleanup(struct M68KEmuContext *ctx);
 void  m68k_pubscreen_list_release(struct M68KEmuContext *ctx);
@@ -753,6 +773,7 @@ void m68k_bitmap_detach(struct M68KEmuContext *ctx, struct BitMap *bm);
 void m68k_bitmap_cleanup(struct M68KEmuContext *ctx);
 void m68k_sysrequest_cleanup(struct M68KEmuContext *ctx);
 void m68k_pens_cleanup(struct M68KEmuContext *ctx);
+void m68k_iffparse_cleanup(struct M68KEmuContext *ctx);
 struct M68KHeapRegion *M68KEmu_HeapRegion(struct M68KEmuContext *ctx, ULONG addr);
 ULONG  M68KEmu_HeapAllocAbs(struct M68KEmuContext *ctx, ULONG size, ULONG addr);
 void   m68k_publish_base(struct M68KEmuContext *ctx, ULONG base, const char *name);

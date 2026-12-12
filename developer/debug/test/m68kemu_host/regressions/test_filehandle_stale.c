@@ -74,6 +74,7 @@ struct M68KEmuContext {
     BPTR *handles;
     ULONG num_handles;
     UBYTE handle_lock[M68KEMU_MAX_HANDLES];
+    ULONG handle_releases[M68KEMU_MAX_HANDLES];
     UWORD handle_owned[M68KEMU_MAX_HANDLES];
     UBYTE handle_lent[M68KEMU_MAX_HANDLES];
     struct M68KFileHandle *files;
@@ -207,6 +208,8 @@ static ULONG m68k_process_of(struct M68KEmuContext *ctx, struct Task *task) { (v
 static void m68k_process_stream_selected(struct M68KEmuContext *ctx, ULONG mp, struct Task *t, int which, BPTR stream)
 { (void)ctx; (void)mp; (void)t; (void)which; (void)stream; }
 static void m68k_process_forget(struct M68KEmuContext *ctx, struct Task *t) { (void)ctx; (void)t; }
+static void m68k_set_child_stack(struct M68KEmuContext *ctx, ULONG mp, struct Task *t, ULONG lower, ULONG upper)
+{ (void)ctx; (void)mp; (void)t; (void)lower; (void)upper; }
 static void m68k_context_hold(struct M68KEmuContext *ctx) { (void)ctx; }
 static void m68k_context_release(struct M68KEmuContext *ctx) { (void)ctx; }
 static APTR m68k_windowptr_in(struct M68KEmuContext *ctx, ULONG v) { (void)ctx; (void)v; return NULL; }

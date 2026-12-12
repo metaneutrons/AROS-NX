@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Host regression for string extension flags in gadget conversion and writeback.
 */
@@ -30,6 +29,9 @@ struct M68KEmuContext
         ULONG m68k;
         APTR native;
         UWORD gt;
+        ULONG msi;
+        UWORD msi_maxc;
+        void *msi_buffer, *msi_undo;
     } gadmap[M68KEMU_MAX_GADGETS];
 };
 

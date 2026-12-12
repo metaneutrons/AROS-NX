@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Michele Dipace (@kaffeine1)
 
     Version and revision in the 68k library header created by SetupLibBase.
 */
@@ -70,6 +69,11 @@ static void shadow_sync(struct M68KEmuContext *ctx, const struct M68KStructLayou
     abort();
 }
 static void m68k_publish_screens(struct M68KEmuContext *ctx, ULONG addr, struct Library *native)
+{
+    (void)ctx; (void)addr; (void)native;
+    abort();
+}
+static void m68k_publish_gfxbase(struct M68KEmuContext *ctx, ULONG addr, struct Library *native)
 {
     (void)ctx; (void)addr; (void)native;
     abort();

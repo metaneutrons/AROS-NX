@@ -700,7 +700,7 @@ the program's first `OpenLibrary()` by `M68KEmu_OpenLibrary()`
    tables only
 3. one of the 17 generated libraries (`m68kemu_all_gen_libs[]`), paired with its
    manual table where one exists (intuition, graphics, gadtools, diskfont,
-   utility, icon, locale, commodities)
+   utility, icon, locale, commodities, iffparse)
 4. a native BOOPSI class library (`.class`, `.gadget`, `.image`;
    `m68k_open_class_library`)
 5. a 68k library already loaded from disk (re-opened through its own Open vector)
@@ -711,8 +711,12 @@ the program's first `OpenLibrary()` by `M68KEmu_OpenLibrary()`
 with `A-line, NOP, NOP`, reports the native library's `lib_Version`/`lib_Revision`,
 and gives `graphics.library`, `intuition.library` and `dos.library` their full
 m68k base layout synced from the native base (`GfxBase`, `IntuitionBase`,
-`DosLibrary`), since programs read `ActiView`, `FirstScreen` and `dl_Root` from
-them. `m68k_publish_base()` names the base and links it into the ExecBase
+`DosLibrary`), since programs read `ActiView`, `DefaultFont`, `FirstScreen` and
+`dl_Root` from them. For `graphics.library`, `m68k_publish_gfxbase()` opens
+`GfxBase->DefaultFont` via `OpenFont()` under `Forbid()`/`Permit()`, creates a
+68k `TextFont` shadow for it, and holds that reference until
+`M68KEmu_DestroyContext()` releases it via `m68k_gfxbase_cleanup()`.
+`m68k_publish_base()` names the base and links it into the ExecBase
 `LibList`, `DeviceList` or `ResourceList`. Devices get a base with 16 vectors at
 `OpenDevice()`, class libraries one with 24, the BOOPSI pseudo-library one with 8.
 
@@ -749,14 +753,15 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 
 | Table | Library | Entries | File |
 |-------|---------|---------|------|
-| `m68kemu_thunks_exec` | exec.library | 86 | `m68kemu_thunks.c` |
-| `m68kemu_thunks_dos` | dos.library | 70 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_exec` | exec.library | 87 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_dos` | dos.library | 80 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_intuition_manual` | intuition.library | 49 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_graphics_manual` | graphics.library | 44 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_gadtools_manual` | gadtools.library | 15 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_utility_manual` | utility.library | 20 | `m68kemu_thunks.c`, `m68kemu_tags.c` |
 | `m68kemu_thunks_locale_manual` | locale.library | 4 | `m68kemu_thunks.c` |
 | `m68kemu_thunks_diskfont_manual` | diskfont.library | 1 | `m68kemu_thunks.c` |
+| `m68kemu_thunks_iffparse_manual` | iffparse.library | 38 | `m68kemu_thunks.c` |
 | `m68kemu_icon_manual` | icon.library | 15 | `m68kemu_icon.c` |
 | `m68kemu_cx_manual` | commodities.library | 2 | `m68kemu_math.c` |
 | `wb_tab` | workbench.library | 15 | `m68kemu_math.c` |
@@ -767,7 +772,7 @@ Counts exclude the `{ 0, NULL }` terminators, which the dispatcher skips.
 | `boopsi_tab` | "boopsi" pseudo-library | 1 | `m68kemu_boopsi.c` |
 | `clib_plain`, `clib_layout`, `clib_nodes`, `clib_listbrowser` | class libraries | 1, 3, 5, 6 | `m68kemu_boopsi.c` |
 
-The library tables together hold 405 entries.
+The library tables together hold 443 entries.
 
 ### Handling Families
 
@@ -959,10 +964,72 @@ a gadget.
 **gadtools.library**: `CreateGadgetA`, `FreeGadgets`, `CreateContext`,
 `GT_SetGadgetAttrsA`, `GT_GetGadgetAttrsA` build native gadgets and give the
 program a 44-byte m68k mirror of each (in `gadmap`, flagged `gt`);
+`STRING_KIND` and `INTEGER_KIND` gadgets also get a 68k `StringInfo` mirror
+with `Buffer` and `UndoBuffer` in `SpecialInfo`, synced on creation, attribute
+updates, `GT_GetGadgetAttrsA` (returning the 68k `Buffer` for `GTST_String`),
+and `IntuiMessage` delivery, and freed with the gadget in `FreeGadgets`.
+`GTST_String` returns 0 if the mirror could not be allocated. The mirror
+keeps its creation-time `MaxChars` and stops updating while either native
+buffer pointer differs from the one recorded at creation.
+Values flow from native to 68k only. Writing `Buffer` or `LongInt` and
+refreshing has no native effect. `Extension` and `AltKeyMap` stay 0.
+The contents are a snapshot from the last successful message or attribute sync.
+
 `CreateMenusA`, `FreeMenus`, `LayoutMenusA`, `LayoutMenuItemsA` build the strip
 natively and mirror it item by item with the `UserData` slots
-(`ctx->gtmenus[16]`); `GT_GetIMsg`, `GT_ReplyIMsg`, `GT_FilterIMsg`,
+(`ctx->gtmenus[M68KEMU_MAX_GTMENUS]`); `ctx->menustrips[]` records strip
+ownership explicitly and `FreeMenus()` detaches any window still carrying the
+strip with `ClearMenuStrip()` before freeing the native menus; `GT_GetIMsg`,
+`GT_ReplyIMsg`, `GT_FilterIMsg`,
 `GT_PostFilterIMsg`; `GetVisualInfoA`/`FreeVisualInfo` return handles.
+
+**iffparse.library** (`m68kemu_thunks.c`): `AllocIFF()` creates a 12-byte
+`IFFHandle` in guest memory. `InitIFFasDOS()` and `InitIFFasClip()` select
+which kind of live handle `OpenIFF()` accepts in `iff_Stream`. The bridge
+preserves the opened stream through internal buffering and writes back
+`iff_Depth` and `iff_Flags`. Before opening a DOS stream the program may
+change `IFFF_FSEEK` and `IFFF_RSEEK`. The `OpenIFF()` argument selects read
+or write mode, and the library owns the remaining flag bits. The four chunk
+I/O calls check the full guest buffer, including the low-memory write guard
+on reads. `IDtoStr()` checks its five-byte output span and returns its guest
+address. The single-chunk registrations require a bridge `IFFHandle`.
+`PropChunks`, `StopChunks`, and `CollectionChunks` copy big-endian `(type, id)`
+longs to a native array, return zero for non-positive counts, and refuse
+out-of-bounds arrays with `IFFERR_NOMEM`.
+
+`CurrentChunk`, `ParentChunk`, `FindPropContext`, `FindProp`, and
+`FindCollection` return guest copies tied to the owning `IFFHandle`. Parser
+and chunk I/O calls refresh held `ContextNode` copies. Parsing and popping
+drop copies whose native records are no longer found. Close, free, and
+teardown release the remaining copies. `AllocLocalItem()` gives custom items
+guest data via `LocalItemData()`. Stores accept unlinked bridge items with
+custom identifiers and, for `StoreItemInContext()`, a live context of the
+same `IFFHandle`. The bridge purge hook releases stored items and their
+copies. Native parser items and custom guest hooks are private to their
+respective sides of the bridge. `InitIFF()` installs no stream hook,
+`EntryHandler` and `ExitHandler` return `IFFERR_NOHOOK`, and
+`SetLocalItemPurge()` leaves the bridge's purge hook in place.
+
+A FileHandle from `Open()` counts as live while its record in `ctx->files`
+has the token it had at `OpenIFF()`. Any other stream counts as live while
+its handle slot holds the same native stream and has not been released
+since: every release of a slot (`m68k_bptr_drop()` and the lock releases in
+`m68kemu_runtime.c`) counts in `ctx->handle_releases[]`. When the program closed the stream before
+`CloseIFF()`, the bridge puts its own stream hook in with
+`InitIFF(iff, 0, hook)`; that hook answers every command with success, so
+native `CloseIFF()` pops the contexts (and purges their items) without
+touching the closed stream. The stream's own hook and the program's flag
+bits go back afterwards, and the handle opens again on a new stream. The
+limit: while the library buffers a chunk of unknown size (a DOS stream
+without `IFFF_RSEEK`), the pop that ends the chunk writes the buffer to
+the stream and no library call drops it, so then the contexts stay and the
+handle refuses every call but `FreeIFF()`.
+
+At context teardown `m68k_iffparse_cleanup()` calls `CloseIFF()` on a live
+stream and closes a dead one the same way as above. It frees all remaining
+guest `IFFHandle` copies and their native handles, then closes leaked
+clipboard handles. `CloseClipboard()` takes only a handle from
+`OpenClipboard()`.
 
 **utility.library**: the tag item functions (`FindTagItem` .. `FilterTagItems`,
 12 functions in `m68kemu_tags.c`) work directly on tag lists in the program's
@@ -1051,7 +1118,7 @@ private ones) are left out.
 | `shadow_remove(ctx, m68k_addr)` | Linear scan + swap-with-last removal. |
 | `m68k_to_native_taglist(ctx, m68k_addr)` | Convert an m68k TagItem list (8 bytes per entry, `TAG_MORE`/`TAG_SKIP`/`TAG_IGNORE` followed, at most 256 items) to a native one. Known flag and display-mode tags stay numbers; a value in the handle range maps to the native object; a value in `[M68KEMU_HEAP_BASE, mem_size)` is resolved with `m68k_to_host_or_shadow`. |
 | `m68k_to_native_struct(ctx, name, m68k_addr)` | Reverse sync m68k→native into an `AllocMem` block of `3 × m68k_size` bytes. |
-| `m68k_task_stack(ctx, mtask, task)` | Writes `tc_SPReg/tc_SPLower/tc_SPUpper` of the program's own task from the emulated stack. |
+| `m68k_task_stack(ctx, mtask, task)` | Writes `tc_SPReg/tc_SPLower/tc_SPUpper` and Process `pr_StackSize/pr_StackBase` from the task's emulated or swapped stack (keeping native `pr_StackSize` when no emulated stack exists). |
 | `m68k_screen_extras(ctx, ms, scr)` | Screen fields the generated layout leaves out, `sc_Font` as a 68k `TextAttr`, ViewPort/RastPort/ColorMap registration, an AGA-like palette for the free pens of a deep screen. |
 | `m68k_sync_windowptr` / `m68k_restore_windowptr` | `pr_WindowPtr` of the program → native process before each call, restored at the end. |
 
