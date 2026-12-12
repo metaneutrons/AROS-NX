@@ -2302,12 +2302,9 @@ static BOOL wifi_device_associate(struct P4WifiBase *base,
 #endif
         return FALSE;
     }
-#if !P4_WIFI_FULLMAC_PEER_CONTRACT_VERIFIED
-    if (target->fullmac_profile) return FALSE;
-#endif
 #if !(P4_WIFI_C6_ASSOCIATION_RELEASED && P4_WIFI_HOST_PRIVACY_RECOVERY_VERIFIED)
     /* The build-level diagnostic exception is not implicit per-attempt
-     * permission for a typed caller. Keep that distinction at the owner too. */
+     * permission for a SAE attempt. Keep that distinction at the owner too. */
     if (target->fullmac_profile && !target->diagnostic_risk_accepted)
         return FALSE;
 #endif

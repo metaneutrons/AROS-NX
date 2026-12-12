@@ -116,11 +116,15 @@ in the schema does not restore the old/new values discarded by this producer.
 
 ## Association release (2026-12-08, updated 2026-12-12)
 
-Association (open, WPA2-PSK, and WPA2/WPA3 transition networks) is
-released by default on Guition V2 (`jc1060p470c-v2`). WirelessManager
-selects the network and hands the device the PMK (S2INFO_PMK) with
-S2_SETOPTIONS, because the device reports S2WCAPF_4WAY_HANDSHAKE_STA_PSK
-(S2_GETWIRELESSCAPS); the C6 runs the handshake. The gate in
+Association (open, WPA2-PSK, WPA3-SAE and WPA2/WPA3 transition networks)
+is released by default on Guition V2 (`jc1060p470c-v2`). WirelessManager
+selects the network and hands the device the PMK (S2INFO_PMK) for WPA2, or
+the SAE password (S2INFO_Passphrase) for SAE, with S2_SETOPTIONS, because
+the device reports S2WCAPF_4WAY_HANDSHAKE_STA_PSK and
+S2WCAPF_SAE_OFFLOAD_STA (S2_GETWIRELESSCAPS); the C6 runs SAE and the 4-way handshake. When the RSN
+IE in S2INFO_WPAInfo names SAE, the device uses its SAE profile (authmode
+threshold 6, PMF required, SAE PWE both); WirelessManager prefers SAE where
+the network offers it. The gate in
 `fullmac_policy.h` needs the C6 side and the host side:
 
 - C6 side: `P4_WIFI_C6_FIRMWARE_TRUST_BOUNDARY`. The C6 firmware ships with
@@ -139,18 +143,20 @@ S2_SETOPTIONS, because the device reports S2WCAPF_4WAY_HANDSHAKE_STA_PSK
 
 A transition BSS reports authmode 7 in AP info, while STA_CONNECTED reports
 the negotiated mode (3 or 6). `auth_policy.h` accepts exactly these pairs for
-a WPA2 request and refuses a pure WPA3 BSS. WirelessManager (wpa_supplicant
-0.6) has no SAE key management, so it does not select a pure WPA3
-(SAE-only) network at all.
+a WPA2 request and refuses a pure WPA3 BSS. A SAE request accepts a BSS of
+authmode 6 or 7 and only a connection of authmode 6.
 
 The C6 reports scan results as wifi_ap_record_t fields, not IEs. The device
 builds the SSID IE and a WPA or RSN IE from authmode and the two ciphers
 (`scan_projection.h`), because WirelessManager matches a network by these
 IEs in S2INFO_InfoElements. Only exact single-cipher tuples get an IE.
 
-A network configured with a raw 64-digit PSK instead of a passphrase is
-refused: wpa_supplicant then sends no S2INFO_Passphrase, and the device
-takes no PSK.
+A network configured with a raw 64-digit PSK instead of a passphrase has
+no SAE password, so WirelessManager offers PSK and hands the device the
+PMK. That works only on a WPA2-only access point: on a WPA2/WPA3 transition
+access point the C6 picks SAE itself and uses the configured password as
+the SAE password (ESP-IDF wifi-security.rst, esp_wpa3.c), which a PMK is
+not.
 
 Measured on the same board (2026-12-08, single TCP stream, 30 s per trial):
 about 5.7 Mbit/s into the board at -22 dBm. At -89 dBm the AP fell back to
@@ -160,7 +166,8 @@ a driver fault.
 ## Association attempts (2026-12-09)
 
 These results were measured with a typed SAE association path and a
-boot-time joiner that were both removed on 2026-12-12; the attempt
+boot-time joiner that were both removed on 2026-12-12. The SAE profile they
+used is the one WirelessManager's SAE selection now reaches; the attempt
 attribution and the peer behavior below apply to every attempt.
 
 Attempt attribution (`attempt_policy.h`, model check

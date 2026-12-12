@@ -1718,10 +1718,11 @@ static void p4wlan_begin_sana(struct p4wlan_unit *unit,
         } else {
             *caps = 0;
 #if P4_WIFI_ASSOCIATION_RELEASED
-            /* The C6 runs the WPA2 handshake itself and reports the station
-             * connected only after it; it takes the PMK with S2_SETOPTIONS.
+            /* The C6 runs the WPA2 handshake, and SAE with required PMF
+             * before it, and reports the station connected only after them;
+             * it takes the PMK, or the SAE password, with S2_SETOPTIONS.
              * Released only with association itself (fullmac_policy.h). */
-            *caps = S2WCAPF_4WAY_HANDSHAKE_STA_PSK;
+            *caps = S2WCAPF_4WAY_HANDSHAKE_STA_PSK | S2WCAPF_SAE_OFFLOAD_STA;
 #endif
         }
         break;
