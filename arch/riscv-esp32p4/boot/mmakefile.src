@@ -1,15 +1,107 @@
 include $(SRCDIR)/config/aros.cfg
 
-# A small BSP for the headless core. utility.library and the timer are
-# already linked into the core image.
-#MM kernel-package-esp32p4-riscv : kernel-bootloader kernel-expansion
+include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
+
+#
+# The board-support package: complete relocatable module files, which the
+# kernel's ELF loader (kernel/kernel_elf.c) places in PSRAM at boot before
+# exec scans for residents. The kickstart carries kernel.resource,
+# exec.library, task.resource, debug.library, utility.library, the timer,
+# flash.resource and flashdisk.device; everything else the cold start
+# needs comes from here: the graphics stack up to Intuition on the panel
+# the kernel brings up (fbgfx), the touch stack, the SD card and DOS,
+# which boots from the card.
+#
+
+PKG_LIBS      := aros oop graphics layers keymap intuition \
+                 partition dos gadtools
+PKG_LIBS_ARCH := expansion
+PKG_HIDDS     := hiddclass gfx inputclass keyboard mouse fbgfx
+PKG_DEVS      := input keyboard gameport sdcard console
+PKG_RES       := esp32p4sdmmc bootloader FileSystem lddemon shell \
+                 shellcommands dosboot misc
+PKG_HANDLERS  := fat econsole con ram
+
+# The Ethernet driver goes into the same A/B slot as the kernel whose
+# platform operations it uses.
+ifeq ($(P4_FLASH_LAYOUT),ab)
+PKG_DEVS += Networks/dwmac
+#MM- kernel-package-esp32p4-riscv : workbench-devs-networks-dwmac
+endif
+
+# The radio owner and its SANA-II device go into the package together.
+ifeq ($(P4_WIFI),1)
+ifeq ($(filter jc1060p470c-v1 jc1060p470c-v2,$(P4_BOARD)),)
+$(error P4_WIFI=1 requires a Guition board profile)
+endif
+ifneq ($(P4_FLASH_LAYOUT),ab)
+$(error P4_WIFI=1 requires the A/B flash layout)
+endif
+PKG_RES      += esphosted
+PKG_DEVS     += Networks/esphosted
+#MM- kernel-package-esp32p4-riscv : kernel-esphosted-probe kernel-esphosted-device
+endif
+
+# The touch stack: the I2C bus classes and the ESP32-P4 bus driver, the
+# generic touchscreen driver, the board's controller driver, and
+# esp32p4board.resource, which creates them from the board profile
+PKG_HIDDS     += bus i2c i2c-esp32p4 touchscreen $(P4_BOARD_TOUCH_MODULE)
+PKG_RES       += esp32p4board
+
+# The system CSPRNG; mbedTLS (and so sshd) seeds its random generator from it
+PKG_RES       += entropy
+
+P4_BSP_PACKAGE := $(AROSARCHDIR)/aros-bsp$(P4_BSP_SUFFIX).pkg
+
+#MM kernel-package-esp32p4-riscv : \
+#MM     kernel-aros \
+#MM     kernel-oop \
+#MM     kernel-graphics \
+#MM     kernel-layers \
+#MM     kernel-keymap \
+#MM     kernel-intuition \
+#MM     kernel-hidd \
+#MM     kernel-hidd-gfx \
+#MM     kernel-hidd-input \
+#MM     kernel-hidd-kbd \
+#MM     kernel-hidd-mouse \
+#MM     hidd-esp32p4-fbgfx \
+#MM     kernel-hidd-bus \
+#MM     hidd-i2c \
+#MM     kernel-hidd-i2c-esp32p4 \
+#MM     kernel-hidd-touchscreen \
+#MM     hidd-gt911 \
+#MM     kernel-esp32p4board \
+#MM     kernel-entropy \
+#MM     kernel-input \
+#MM     kernel-keyboard \
+#MM     kernel-gameport \
+#MM     kernel-esp32p4sdmmc \
+#MM     kernel-sdcard \
+#MM     kernel-partition \
+#MM     kernel-dos \
+#MM     kernel-bootloader \
+#MM     kernel-filesystem \
+#MM     kernel-lddemon \
+#MM     kernel-shell \
+#MM     kernel-shellcommands \
+#MM     kernel-fs-fat \
+#MM     kernel-econsole \
+#MM     kernel-dosboot \
+#MM     kernel-misc \
+#MM     kernel-console \
+#MM     workbench-libs-gadtools \
+#MM     kernel-fs-con \
+#MM     kernel-fs-ram \
+#MM     kernel-expansion
 
 %make_package mmake=kernel-package-esp32p4-riscv \
-    file=$(AROSARCHDIR)/aros-bsp.pkg res="bootloader" arch_libs="expansion" prune=no
+    file=$(P4_BSP_PACKAGE) \
+    libs="$(PKG_LIBS)" arch_libs="$(PKG_LIBS_ARCH)" \
+    res="$(PKG_RES)" devs="$(PKG_DEVS)" hidds="$(PKG_HIDDS)" \
+    handlers="$(PKG_HANDLERS)" prune=no
 
 %common
-
-include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
 
 P4_BSP_IMAGE_TOOL := $(SRCDIR)/arch/riscv-esp32p4/tools/bsp_image.py
 P4_BSP_CORE := $(OSGENDIR)/boot/aros-esp32p4.bin
@@ -17,6 +109,13 @@ P4_BSP_CORE := $(OSGENDIR)/boot/aros-esp32p4.bin
 #MM kernel-bsp-image-esp32p4-riscv : kernel-esp32p4-riscv kernel-package-esp32p4-riscv
 kernel-bsp-image-esp32p4-riscv: $(AROSARCHDIR)/aros-bsp.bin
 
-$(AROSARCHDIR)/aros-bsp.bin: $(P4_BSP_IMAGE_TOOL) $(P4_BSP_CORE) $(AROSARCHDIR)/aros-bsp.pkg
-	$(Q)$(PYTHON) "$(P4_BSP_IMAGE_TOOL)" "$(P4_BSP_CORE)" "$(AROSARCHDIR)/aros-bsp.pkg" "$@" \
+$(AROSARCHDIR)/aros-bsp.bin: $(P4_BSP_IMAGE_TOOL) $(P4_BSP_CORE) $(P4_BSP_PACKAGE)
+	$(Q)$(PYTHON) "$(P4_BSP_IMAGE_TOOL)" "$(P4_BSP_CORE)" "$(P4_BSP_PACKAGE)" "$@" \
 	    --core-limit $(P4_BOARD_CORE_LIMIT) --bsp-limit $(P4_BOARD_BSP_LIMIT)
+
+# The A/B image: the kernel links the package into the OTA application
+# (kernel/mmakefile.src, OTA_BSP_OBJECT), so build the package first.
+#MM kernel-package-esp32p4-ab : kernel-package-esp32p4-riscv kernel-esp32p4-riscv
+kernel-package-esp32p4-ab:
+	@test "$(P4_FLASH_LAYOUT)" = ab
+	@$(ECHO) "Combined OTA image: $(OSGENDIR)/boot/aros-esp32p4.bin"

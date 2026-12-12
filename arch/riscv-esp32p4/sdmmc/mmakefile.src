@@ -1,0 +1,18 @@
+include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
+
+# The 160 MHz source divided by four supplies both 20 MHz storage and
+# 40 MHz high-speed SDIO without reclocking the active peer.
+ifeq ($(P4_BOARD),jc1060p470c-v2)
+ifeq ($(P4_WIFI_SDIO_HIGH_SPEED_TEST),1)
+USER_CPPFLAGS += -DP4SDMMC_INITIAL_HOST_DIV=4
+endif
+endif
+
+# Ownership initializes before sdcard.device (priority 4). No hardware
+# initialization here: the first slot owner configures the controller.
+%build_module mmake=kernel-esp32p4sdmmc \
+    modname=esp32p4sdmmc modtype=resource version=$(AROS_TARGET_PLATFORM) \
+    files="host clock clock_plan dma command"
+
+%common

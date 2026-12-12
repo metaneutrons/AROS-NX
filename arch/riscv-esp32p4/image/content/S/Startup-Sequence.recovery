@@ -1,0 +1,132 @@
+; Recovery startup for the ESP32-P4 A/B flash profile.
+;
+; All mutable state lives in RAM:. ENVARC: is separate from the read-only
+; SYS:Prefs/Env-Archive. Save each command's RC before running another
+; command: AROS If WARN matches every return code >= 5, while If itself
+; returns OK and replaces the previous RC.
+
+Echo "AROS ESP32-P4 recovery"
+FailAt 21
+
+MakeDir RAM:T RAM:Env/AROSTCP RAM:Env-Archive/SSH ALL >NIL:
+If "$RC" EQ "0"
+    Assign T: RAM:T
+    Assign ENV: RAM:Env
+    Assign ENVARC: RAM:Env-Archive
+
+    If EXISTS SYS:Prefs/Env-Archive
+        Copy >NIL: SYS:Prefs/Env-Archive ENVARC: ALL NOPRO NOREQ QUIET
+    EndIf
+    MakeDir ENVARC:SSH >NIL:
+    Copy >NIL: ENVARC: ENV: ALL NOPRO NOREQ QUIET
+
+    ; Only an exact return code of 5 means the host key is missing. Other
+    ; nonzero values are invalid NVS data or I/O errors; no key is generated.
+    C:NVS GETFILE recovery ssh.host ENVARC:SSH/host_key
+    C:Setenv RecoverySSHRC $RC
+    If "$RecoverySSHRC" EQ "5"
+        Echo "Recovery: no saved SSH host key; creating and persisting one."
+        SYS:System/Network/Services/sshd -generate-key
+        If "$RC" EQ "0"
+            C:NVS SETFILE recovery ssh.host ENVARC:SSH/host_key
+            If "$RC" EQ "0"
+                MakeDir RAM:RecoverySSHReady >NIL:
+            Else
+                Echo "Recovery: host key persistence failed; SSH is disabled."
+            EndIf
+        Else
+            Echo "Recovery: host key generation failed; SSH is disabled."
+        EndIf
+    Else
+        If "$RecoverySSHRC" EQ "0"
+            SYS:System/Network/Services/sshd -protect-key
+            If "$RC" EQ "0"
+                MakeDir RAM:RecoverySSHReady >NIL:
+            Else
+                Echo "Recovery: saved host key could not be protected; SSH is disabled."
+            EndIf
+        Else
+            Echo "Recovery: NVS host key read failed; SSH is disabled."
+        EndIf
+    EndIf
+Else
+    Echo "Recovery: cannot create RAM state; continue at the local CLI."
+EndIf
+
+; AROSTCP reads a complete db directory from ENV:AROSTCP/Config. Copy the
+; packaged db into RAM. Its interfaces file remains DHCP unless an NVS blob
+; replaces it. The SSH service stays disabled unless the host key is ready.
+C:Setenv AROSTCP/Config SYS:System/Network/AROSTCP/db
+C:Setenv RecoveryNetPathRC $RC
+If "$RecoveryNetPathRC" EQ "0"
+    MakeDir RAM:RecoveryNet/db ALL >NIL:
+    If "$RC" EQ "0"
+        Copy >NIL: SYS:System/Network/AROSTCP/db RAM:RecoveryNet/db ALL NOPRO NOREQ QUIET
+        If "$RC" EQ "0"
+            ; NVS GETFILE creates a new file, so use a separate temporary path.
+            C:NVS GETFILE recovery net.interfaces RAM:RecoveryNet/interfaces.nvs
+            C:Setenv RecoveryNetRC $RC
+            If "$RecoveryNetRC" EQ "0"
+                Copy >NIL: RAM:RecoveryNet/interfaces.nvs RAM:RecoveryNet/db/interfaces FORCEOVERWRITE NOREQ QUIET
+                If "$RC" EQ "0"
+                    Echo "Recovery: using NVS Ethernet interface config."
+                Else
+                    Echo "Recovery: could not install NVS interface config; using DHCP."
+                EndIf
+            Else
+                If "$RecoveryNetRC" EQ "5"
+                    Echo "Recovery: using packaged Ethernet DHCP config."
+                Else
+                    Echo "Recovery: NVS interface config is invalid; using packaged DHCP config."
+                EndIf
+            EndIf
+
+            If EXISTS RAM:RecoverySSHReady
+                Copy >NIL: SYS:S/sshd.service-enabled RAM:RecoveryNet/db/services.d/sshd FORCEOVERWRITE NOREQ QUIET
+                If "$RC" EQ "0"
+                    C:Setenv AROSTCP/Config RAM:RecoveryNet/db
+                    If "$RC" EQ "0"
+                        MakeDir RAM:RecoveryNetReady ALL >NIL:
+                    Else
+                        Echo "Recovery: RAM network config path failed; SSH is disabled."
+                        C:Setenv AROSTCP/Config SYS:System/Network/AROSTCP/db
+                        If "$RC" EQ "0"
+                            MakeDir RAM:RecoveryNetReady ALL >NIL:
+                        EndIf
+                    EndIf
+                Else
+                    Echo "Recovery: could not enable the SSH service; using packaged DHCP config."
+                    MakeDir RAM:RecoveryNetReady ALL >NIL:
+                EndIf
+            Else
+                C:Setenv AROSTCP/Config RAM:RecoveryNet/db
+                If "$RC" EQ "0"
+                    MakeDir RAM:RecoveryNetReady ALL >NIL:
+                    Echo "Recovery: SSH is disabled until NVS has a valid persistent host key."
+                Else
+                    Echo "Recovery: RAM network config path failed; using packaged DHCP config."
+                    C:Setenv AROSTCP/Config SYS:System/Network/AROSTCP/db
+                    If "$RC" EQ "0"
+                        MakeDir RAM:RecoveryNetReady ALL >NIL:
+                    EndIf
+                EndIf
+            EndIf
+        Else
+            Echo "Recovery: network config copy failed; using packaged DHCP config."
+            MakeDir RAM:RecoveryNetReady ALL >NIL:
+        EndIf
+    Else
+        Echo "Recovery: cannot stage network config; using packaged DHCP config."
+        MakeDir RAM:RecoveryNetReady ALL >NIL:
+    EndIf
+Else
+    Echo "Recovery: could not set AROSTCP/Config; networking is disabled."
+EndIf
+
+If EXISTS RAM:RecoveryNetReady
+    If EXISTS SYS:System/Network/AROSTCP/C/AROSTCP
+        Run >NIL: SYS:System/Network/AROSTCP/C/AROSTCP
+    Else
+        Echo "Recovery: AROSTCP is missing; repair remains available at the local CLI."
+    EndIf
+EndIf

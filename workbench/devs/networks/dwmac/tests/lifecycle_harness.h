@@ -136,6 +136,7 @@ struct dwmac_hw {
     BOOL gmac3;
     ULONG maxSpeed;
     ULONG rxFifo, txFifo;
+    VOID (*setLinkSpeed)(IPTR mac_base, ULONG mbps);
 };
 struct DWMACUnitStats {
     ULONG PacketsSent, PacketsReceived, BadData, Overruns;

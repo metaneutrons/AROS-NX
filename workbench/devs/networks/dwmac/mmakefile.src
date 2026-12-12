@@ -13,12 +13,19 @@ USER_INCLUDES := -I$(SRCDIR)/arch/riscv-all/linklibs/fdt/include
 
 USER_LDFLAGS := -static
 
+# On ESP32-P4 the driver travels in the boot package, which exec scans for
+# residents. Priority -127 puts it after dosboot, which does not return, so
+# it is initialized when AROSTCP opens it rather than during cold start.
+ifeq ($(AROS_TARGET_ARCH),esp32p4)
+DWMAC_CONF_OVERRIDE := esp32p4.conf
+endif
+
 #MM- workbench-devs-networks-dwmac-riscv64 : workbench-devs-networks-dwmac
 #MM- workbench-devs-networks-dwmac-riscv64-quick : workbench-devs-networks-dwmac-quick
 #MM workbench-devs-networks-dwmac : linklibs-fdt
 
 %build_module mmake=workbench-devs-networks-dwmac \
-    modname=dwmac modtype=device \
+    modname=dwmac modtype=device confoverride=$(DWMAC_CONF_OVERRIDE) \
     files="dwmac_init $(FILES)" \
     moduledir=Devs/Networks uselibs="fdt"
 

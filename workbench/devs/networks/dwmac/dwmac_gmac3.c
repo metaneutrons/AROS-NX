@@ -211,6 +211,9 @@ static void gmac3_set_speed(struct DWMACUnit *unit, ULONG mbps,
     if (fullduplex)
         cfg |= GMAC3_CONFIG_DM;
 
+    /* An RMII platform clocks the MAC from a divider that must match */
+    if (hw->setLinkSpeed)
+        hw->setLinkSpeed(hw->phys, mbps);
     DWMAC_Write(hw, GMAC3_MAC_CONFIG, cfg);
 }
 

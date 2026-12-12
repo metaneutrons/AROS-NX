@@ -59,7 +59,8 @@ static IPTR bsp_low, bsp_high;
 /*
  * What the kernel tells exec about the machine. The minimum here: where
  * this image is, so exec does not hand it out, and what the heap is.
- * There is no device tree and no command line to pass on.
+ * There is no command line to pass on. The device tree is the one the
+ * kernel builds itself (kernel_fdt.c).
  */
 /*
  * Room for every tag below plus TAG_DONE, with slack.  A boot tag list that
@@ -92,11 +93,42 @@ static struct TagItem *krnPrepareBootTags(void)
     tag->ti_Tag  = KRN_BootLoader;
     tag->ti_Data = (IPTR)"ESP32-P4 ROM";
     tag++;
+#ifdef P4_CMDLINE
+    /*
+     * The kernel command line, which this platform has no firmware source
+     * for: there is no bootloader to be handed one by and no NVS entry is
+     * read yet, so the only honest place for it is the build.
+     *
+     * bootloader.resource splits this on whitespace into the argument list
+     * dosboot reads, so the words here are the boot arguments.  It matters
+     * which: `nomonitors nocomposition` together are what let dos.library
+     * skip C:AROSMonDrvs, which does not exist in the flash package, and
+     * `econsole` is what gives it a console when no display driver does.
+     */
+    tag->ti_Tag  = KRN_CmdLine;
+    tag->ti_Data = (IPTR)P4_CMDLINE;
+    tag++;
+#endif
     if (__ks_debuginfo)
     {
         tag->ti_Tag  = KRN_DebugInfo;
         tag->ti_Data = (IPTR)__ks_debuginfo;
         tag++;
+    }
+    /*
+     * The devices drivers shared with device-tree machines look for,
+     * described by the kernel itself: nothing before it hands this SoC
+     * a tree.
+     */
+    {
+        void *fdt = krnP4BuildFDT();
+
+        if (fdt)
+        {
+            tag->ti_Tag  = KRN_FlattenedDeviceTree;
+            tag->ti_Data = (IPTR)fdt;
+            tag++;
+        }
     }
     tag->ti_Tag  = TAG_DONE;
     tag->ti_Data = 0;
@@ -119,6 +151,10 @@ static struct TagItem *krnPrepareBootTags(void)
 static int krnP4PublishPSRAM(IPTR first_free)
 {
     IPTR end = P4_PSRAM_WINDOW_BASE + __esp32p4_psram_size;
+
+    /* The two scanout surfaces at the top stay out of every pool */
+    if (__p4_display_up && end > P4_FB_BASE)
+        end = P4_FB_BASE;
 
     if (first_free > ~(IPTR)0 - 15)
         return 0;
@@ -159,7 +195,9 @@ static void krnP4ABWaitForReset(void)
 static IPTR krnP4LoadBSP(void)
 {
     const IPTR base = P4_PSRAM_WINDOW_BASE;
-    const IPTR end = base + __esp32p4_psram_size;
+    const IPTR end = (__p4_display_up &&
+                      base + __esp32p4_psram_size > P4_FB_BASE)
+                     ? P4_FB_BASE : base + __esp32p4_psram_size;
     const unsigned char *package = (const unsigned char *)base;
     IPTR size, start, lo, hi, used;
 #ifdef P4_FLASH_LAYOUT_AB
@@ -323,15 +361,6 @@ static void krnStartExec(void)
     InitCode(RTF_SINGLETASK, 0);
     InitCode(RTF_COLDSTART, 0);
     krnP4PutStr("[exec]   cold-start residents initialized\n");
-#ifdef P4_FLASH_LAYOUT_AB
-    /* Both are mandatory residents in the board's BSP package. Presence
-     * on Exec's lists means their initialization published each module. */
-    Forbid();
-    int bsp_ready = FindName(&SysBase->ResourceList, "bootloader.resource") &&
-                    FindName(&SysBase->LibList, "expansion.library");
-    Permit();
-    krnP4ABReady(bsp_ready);
-#endif
 }
 
 void kernel_cstart(unsigned long hartid, void *fdt)
@@ -429,12 +458,32 @@ void kernel_cstart(unsigned long hartid, void *fdt)
         __esp32p4_psram_size = psram.size;
     }
 
+    /* Before any PSRAM is handed out: the surfaces sit at its top */
+    krnP4DisplayUp();
+
+    /* The MAC's surroundings, so its driver finds it ready */
+    krnP4EthernetUp();
+
 #ifdef P4_FLASH_LAYOUT_AB
     if (!__esp32p4_psram_size && krnP4ABStop("A/B boot requires PSRAM"))
         krnP4ABWaitForReset();
 #endif
+    krnP4FlashSurvey();
     if (__esp32p4_psram_size)
         (void)krnP4PublishPSRAM(krnP4LoadBSP());
+
+#ifdef P4_FLASH_LAYOUT_AB
+    {
+        /* The slots the flash update path writes to (kernel_flashrw.c) */
+        struct P4ABLayout layout;
+
+        if (krnP4ABLayout(&layout) != P4_AB_LAYOUT_OK ||
+            !krnP4OtaBoot(&layout))
+            krnP4PutStr("[flash] no A/B layout for updates\n");
+    }
+#endif
+    /* The flash volumes flashdisk.device offers */
+    krnP4FlashDiskInit();
 
     krnStartExec();
 

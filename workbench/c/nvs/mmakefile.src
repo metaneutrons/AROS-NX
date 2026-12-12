@@ -1,0 +1,24 @@
+include $(SRCDIR)/config/aros.cfg
+
+ifeq ($(AROS_TARGET_ARCH),esp32p4)
+
+NVS_ESP := $(SRCDIR)/$(CURDIR)/esp
+USER_INCLUDES := -I$(NVS_ESP)/compat -I$(NVS_ESP)/idf/include \
+                 -I$(NVS_ESP)/idf/private_include -I$(NVS_ESP)/idf/src
+USER_CXXFLAGS += -std=gnu++11 -fno-exceptions -fno-rtti \
+                 -DNO_DEBUG_STORAGE -DESP_TEE_BUILD=1 -DCONFIG_NVS_ASSERT_ERROR_CHECK=0
+
+# Use the C linker and provide the engine's nonthrowing allocation functions.
+tools-nvs-esp32p4-riscv_LINK = $(strip $(TARGET_CC) $(TARGET_SYSROOT))
+TARGET_CXX_LIBS :=
+NVS_ENGINE := esp/aros_nvs_idf esp/compat/esp_rom_crc esp/compat/aros_cpp_alloc $(addprefix esp/idf/src/,nvs_types \
+                 nvs_item_hash_list nvs_page nvs_pagemanager nvs_storage)
+
+#MM tools-nvs-esp32p4-riscv : kernel-flash-includes
+%build_prog mmake=tools-nvs-esp32p4-riscv progname=NVS \
+    files="nvs nvs_flash" cxxfiles="$(NVS_ENGINE)" \
+    targetdir="$(AROS_C)"
+
+endif
+
+%common

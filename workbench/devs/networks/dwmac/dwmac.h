@@ -281,6 +281,7 @@ struct dwmac_hw
     ULONG               maxSpeed;       /* maximum PHY advertisement in Mbit/s */
     ULONG               rxFifo;         /* GMAC3 FIFO depths, 0 if unspecified */
     ULONG               txFifo;
+    VOID                (*setLinkSpeed)(IPTR mac_base, ULONG mbps); /* optional platform clock setup */
     UBYTE               macAddr[6];
     BOOL                haveMacAddr;
 };

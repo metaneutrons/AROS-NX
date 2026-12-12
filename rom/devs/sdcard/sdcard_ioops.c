@@ -132,6 +132,41 @@ static inline ULONG sdcard_NextChunk(struct sdcard_Bus *bus, ULONG remaining)
     return (remaining + pieces - 1) / pieces;
 }
 
+static inline ULONG sdcard_NextWriteChunk(struct sdcard_Bus *bus, ULONG remaining)
+{
+    return (bus->sdcb_BusFlags & AF_Bus_SingleBlockWrite) ?
+        1 : sdcard_NextChunk(bus, remaining);
+}
+
+/*
+ * End a multiple-block read. The card stays in the data state after CMD18
+ * until CMD12, including its R1b busy phase, has completed.
+ */
+static BOOL sdcard_StopRead(struct sdcard_Unit *unit, struct sdcard_Bus *bus)
+{
+    struct TagItem sdcStopTags[] =
+    {
+        {SDCARD_TAG_CMD,         MMC_CMD_STOP_TRANSMISSION},
+        {SDCARD_TAG_ARG,         0},
+        {SDCARD_TAG_RSPTYPE,     MMC_RSP_R1b},
+        {SDCARD_TAG_RSP,         0},
+        {TAG_DONE,               0}
+    };
+
+    DTRANS(bug("[SDCard%02ld] %s: Finishing transaction ..\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__));
+    if (SDCBUS_SendCmd(sdcStopTags, bus) == -1)
+    {
+        bug("[SDCard%02ld] %s: Failed to terminate Read operation\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
+        return FALSE;
+    }
+    if (SDCBUS_WaitCmd(SDHCI_PS_CMD_INHIBIT|SDHCI_PS_DATA_INHIBIT, 100000, bus) == -1)
+    {
+        bug("[SDCard%02ld] %s: Failed to ACK termination of Read operation\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /*
  * 32bit Read operations
  */
@@ -171,28 +206,18 @@ BYTE FNAME_SDCIO(ReadSector32)(struct sdcard_Unit *unit, ULONG block,
         D(bug("[SDCard%02ld] %s: Sending CMD %d, block %08x, len %d [buffer @ 0x%p]\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__,
             sdcReadTags[0].ti_Data, sdcReadTags[1].ti_Data, sdcReadTags[5].ti_Data, sdcReadTags[4].ti_Data));
 
+        if (!SDCBUS_BeginTransaction(bus, TRUE))
+        {
+            retVal = IOERR_ABORTED;
+            break;
+        }
+
         if (SDCBUS_SendCmd(sdcReadTags, bus) != -1)
         {
             if (SDCBUS_WaitCmd(SDHCI_PS_CMD_INHIBIT|SDHCI_PS_DATA_INHIBIT, 100000, bus) != -1)
             {
-                if (chunk > 1)
-                {
-                    DTRANS(bug("[SDCard%02ld] %s: Finishing transaction ..\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__));
-                    sdcReadTags[0].ti_Data = MMC_CMD_STOP_TRANSMISSION;
-                    sdcReadTags[1].ti_Data = 0;
-                    sdcReadTags[2].ti_Data = MMC_RSP_R1b;
-                    sdcReadTags[4].ti_Tag = TAG_DONE;
-                    if (SDCBUS_SendCmd(sdcReadTags, bus) == -1)
-                    {
-                        bug("[SDCard%02ld] %s: Failed to terminate Read operation\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
-                        retVal = IOERR_ABORTED;
-                    }
-                    else if (SDCBUS_WaitCmd(SDHCI_PS_CMD_INHIBIT|SDHCI_PS_DATA_INHIBIT, 100000, bus) == -1)
-                    {
-                        bug("[SDCard%02ld] %s: Failed to ACK termination of Read operation\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
-                        retVal = IOERR_ABORTED;
-                    }
-                }
+                if (chunk > 1 && !sdcard_StopRead(unit, bus))
+                    retVal = IOERR_ABORTED;
 
                 /* A card that never acknowledged the stop is still streaming
                    as far as it knows, so this chunk did not arrive intact. */
@@ -202,6 +227,10 @@ BYTE FNAME_SDCIO(ReadSector32)(struct sdcard_Unit *unit, ULONG block,
             else
             {
                 bug("[SDCard%02ld] %s: Transfer error\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
+                /* The card accepted CMD18 and stays in the data state until
+                   it is stopped, whatever happened to the data. */
+                if (chunk > 1)
+                    sdcard_StopRead(unit, bus);
                 retVal = IOERR_ABORTED;
             }
         }
@@ -210,6 +239,8 @@ BYTE FNAME_SDCIO(ReadSector32)(struct sdcard_Unit *unit, ULONG block,
             bug("[SDCard%02ld] %s: Error ..\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
             retVal = IOERR_ABORTED;
         }
+
+        SDCBUS_EndTransaction(bus);
 
         remaining -= chunk;
         curBlock += chunk;
@@ -280,28 +311,18 @@ BYTE FNAME_SDCIO(ReadSector64)(struct sdcard_Unit *unit, UQUAD block,
         D(bug("[SDCard%02ld] %s: Sending CMD %d, block %08x, len %d [buffer @ 0x%p]\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__,
             sdcReadTags[0].ti_Data, sdcReadTags[1].ti_Data, sdcReadTags[5].ti_Data, sdcReadTags[4].ti_Data));
 
+        if (!SDCBUS_BeginTransaction(bus, TRUE))
+        {
+            retVal = IOERR_ABORTED;
+            break;
+        }
+
         if (SDCBUS_SendCmd(sdcReadTags, bus) != -1)
         {
             if (SDCBUS_WaitCmd(SDHCI_PS_CMD_INHIBIT|SDHCI_PS_DATA_INHIBIT, 100000, bus) != -1)
             {
-                if (chunk > 1)
-                {
-                    DTRANS(bug("[SDCard%02ld] %s: Finishing transaction ..\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__));
-                    sdcReadTags[0].ti_Data = MMC_CMD_STOP_TRANSMISSION;
-                    sdcReadTags[1].ti_Data = 0;
-                    sdcReadTags[2].ti_Data = MMC_RSP_R1b;
-                    sdcReadTags[4].ti_Tag = TAG_DONE;
-                    if (SDCBUS_SendCmd(sdcReadTags, bus) == -1)
-                    {
-                        bug("[SDCard%02ld] %s: Failed to terminate Read operation\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
-                        retVal = IOERR_ABORTED;
-                    }
-                    else if (SDCBUS_WaitCmd(SDHCI_PS_CMD_INHIBIT|SDHCI_PS_DATA_INHIBIT, 100000, bus) == -1)
-                    {
-                        bug("[SDCard%02ld] %s: Failed to ACK termination of Read operation\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
-                        retVal = IOERR_ABORTED;
-                    }
-                }
+                if (chunk > 1 && !sdcard_StopRead(unit, bus))
+                    retVal = IOERR_ABORTED;
 
                 /* A card that never acknowledged the stop is still streaming
                    as far as it knows, so this chunk did not arrive intact. */
@@ -311,6 +332,10 @@ BYTE FNAME_SDCIO(ReadSector64)(struct sdcard_Unit *unit, UQUAD block,
             else
             {
                 bug("[SDCard%02ld] %s: Transfer error\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
+                /* The card accepted CMD18 and stays in the data state until
+                   it is stopped, whatever happened to the data. */
+                if (chunk > 1)
+                    sdcard_StopRead(unit, bus);
                 retVal = IOERR_ABORTED;
             }
         }
@@ -319,6 +344,8 @@ BYTE FNAME_SDCIO(ReadSector64)(struct sdcard_Unit *unit, UQUAD block,
             bug("[SDCard%02ld] %s: Error ..\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
             retVal = IOERR_ABORTED;
         }
+
+        SDCBUS_EndTransaction(bus);
 
         remaining -= chunk;
         curBlock += chunk;
@@ -368,7 +395,7 @@ BYTE FNAME_SDCIO(WriteSector32)(struct sdcard_Unit *unit, ULONG block,
 
     while (remaining > 0 && retVal == 0)
     {
-        ULONG chunk = sdcard_NextChunk(bus, remaining);
+        ULONG chunk = sdcard_NextWriteChunk(bus, remaining);
         ULONG chunkArg = curBlock;
         struct TagItem sdcWriteTags[] =
         {
@@ -387,6 +414,12 @@ BYTE FNAME_SDCIO(WriteSector32)(struct sdcard_Unit *unit, ULONG block,
 
         D(bug("[SDCard%02ld] %s: Sending CMD %d, block %08x, len %d [buffer @ 0x%p]\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__,
             sdcWriteTags[0].ti_Data, sdcWriteTags[1].ti_Data, sdcWriteTags[5].ti_Data, sdcWriteTags[4].ti_Data));
+
+        if (!SDCBUS_BeginTransaction(bus, TRUE))
+        {
+            retVal = IOERR_ABORTED;
+            break;
+        }
 
         if (SDCBUS_SendCmd(sdcWriteTags, bus) != -1)
         {
@@ -427,6 +460,8 @@ BYTE FNAME_SDCIO(WriteSector32)(struct sdcard_Unit *unit, ULONG block,
             bug("[SDCard%02ld] %s: Error ..\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
             retVal = IOERR_ABORTED;
         }
+
+        SDCBUS_EndTransaction(bus);
 
         remaining -= chunk;
         curBlock += chunk;
@@ -479,7 +514,7 @@ BYTE FNAME_SDCIO(WriteSector64)(struct sdcard_Unit *unit, UQUAD block,
 
     while (remaining > 0 && retVal == 0)
     {
-        ULONG chunk = sdcard_NextChunk(bus, remaining);
+        ULONG chunk = sdcard_NextWriteChunk(bus, remaining);
         struct TagItem sdcWriteTags[] =
         {
             {SDCARD_TAG_CMD,         (chunk > 1) ? MMC_CMD_WRITE_MULTIPLE_BLOCK : MMC_CMD_WRITE_SINGLE_BLOCK},
@@ -494,6 +529,12 @@ BYTE FNAME_SDCIO(WriteSector64)(struct sdcard_Unit *unit, UQUAD block,
 
         D(bug("[SDCard%02ld] %s: Sending CMD %d, block %08x, len %d [buffer @ 0x%p]\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__,
             sdcWriteTags[0].ti_Data, sdcWriteTags[1].ti_Data, sdcWriteTags[5].ti_Data, sdcWriteTags[4].ti_Data));
+
+        if (!SDCBUS_BeginTransaction(bus, TRUE))
+        {
+            retVal = IOERR_ABORTED;
+            break;
+        }
 
         if (SDCBUS_SendCmd(sdcWriteTags, bus) != -1)
         {
@@ -534,6 +575,8 @@ BYTE FNAME_SDCIO(WriteSector64)(struct sdcard_Unit *unit, UQUAD block,
             bug("[SDCard%02ld] %s: Error ..\n", unit->sdcu_UnitNum, __PRETTY_FUNCTION__);
             retVal = IOERR_ABORTED;
         }
+
+        SDCBUS_EndTransaction(bus);
 
         remaining -= chunk;
         curBlock += chunk;

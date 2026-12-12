@@ -113,6 +113,12 @@ static int wpa_config_validate_network(struct wpa_ssid *ssid, int line)
 		errors++;
 	}
 
+	if ((ssid->key_mgmt & WPA_KEY_MGMT_SAE) && !ssid->passphrase) {
+		wpa_printf(MSG_ERROR, "Line %d: SAE accepted for key "
+			   "management, but no passphrase configured.", line);
+		errors++;
+	}
+
 	if ((ssid->group_cipher & WPA_CIPHER_CCMP) &&
 	    !(ssid->pairwise_cipher & WPA_CIPHER_CCMP) &&
 	    !(ssid->pairwise_cipher & WPA_CIPHER_NONE)) {

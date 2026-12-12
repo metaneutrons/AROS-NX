@@ -16,6 +16,9 @@
 #include <proto/utility.h>
 
 #include <aros/kernel.h>
+#ifdef KATTR_EthernetOps
+#include <aros/ethernet.h>
+#endif
 #include <utility/tagitem.h>
 
 #include <fdt.h>
@@ -398,8 +401,16 @@ BOOL DWMAC_Discover(struct DWMACBase *base, struct dwmac_hw *hw)
 
     hw->csrClock = dwmac_csrclock(node);
     hw->maxSpeed = 1000;
+    hw->setLinkSpeed = NULL;
     if (hw->gmac3)
     {
+#ifdef KATTR_EthernetOps
+        intptr_t ops = KrnGetSystemAttr(KATTR_EthernetOps);
+
+        if (ops != -1 && ops != 0)
+            hw->setLinkSpeed = ((const struct KrnEthernetOps *)ops)->set_link_speed;
+#endif
+
         if (!dwmac_p4_phyaddress(node, &hw->phyAddr))
         {
             D(bug("[dwmac] %s has an ambiguous or invalid PHY description\n",

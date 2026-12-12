@@ -1,0 +1,20 @@
+; Startup-Sequence for the read-only flash volume.
+;
+; The standard sequence is deliberately not used here.  It performs file
+; management on SYS: (it makes directories, moves things, writes ENV:), and
+; the volume is mounted read-only.  Anything that needs to write goes to
+; RAM: instead, and content is added to this file one line at a time.
+;
+; Nothing below writes to SYS:.
+
+Echo "AROS esp32p4-riscv, read-only flash volume"
+
+; ENVARC: on the writable arosenv partition (flashdisk.device unit 1),
+; so saved settings survive a reboot. Without it, or while it is not
+; formatted, ENVARC: stays on the read-only SYS:Prefs/Env-Archive.
+Assign >NIL: EXISTS FLASHDISK1P0:
+If NOT WARN
+    FailAt 21
+    Assign >NIL: ENVARC: FLASHDISK1P0:
+    FailAt 10
+EndIf

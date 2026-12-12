@@ -46,6 +46,12 @@
 #include <proto/exec.h>
 #include <proto/graphics.h>
 
+#ifdef P4_WIFI_PLANNED_REBOOT
+#include "reboot_wifi.h"
+#else
+#define reboot_system(action) ShutdownA(action)
+#endif
+
 int __nocommandline;
 
 int main()
@@ -63,12 +69,12 @@ int main()
     FreeArgs(rda);
 
     if (args[0])
-        ShutdownA(SD_ACTION_COLDREBOOT);
+        reboot_system(SD_ACTION_COLDREBOOT);
     else if (args[1])
         ColdReboot();
     else
         /* Whatever the platform supports - cold preferred, warm fallback */
-        ShutdownA(SD_ACTION_REBOOT);
+        reboot_system(SD_ACTION_REBOOT);
 
     /* If we are here, shutdown did not work for some reason */
     Delay(25);

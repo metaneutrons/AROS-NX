@@ -108,9 +108,10 @@ bad=$(printf '%s\n' "$disassembly" |
             sub(/#.*/, "", operands)
         }
         # GNU objdump can retain stale register values in comments. A known
-        # absolute libreq-version symbol is not a real XIP reference; ignore
-        # only its trailing annotation unless the tracked source is XIP.
-        if (candidate && comment ~ /[0-9a-f]+ <__aros_libreq_[^>]+\+0x[0-9a-f]+>/) {
+        # absolute symbol (a libreq version, or the size objcopy gives an
+        # embedded binary such as the A/B BSP) is not a real XIP reference;
+        # ignore only its trailing annotation unless the tracked source is XIP.
+        if (candidate && comment ~ /[0-9a-f]+ <(__aros_libreq_[^>]+|_binary_[^>]+_size)\+0x[0-9a-f]+>/) {
             if (operands !~ /4[0-3][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] <[^>]*>/)
                 candidate = ((op == "addi" && known[source] &&
                               is_xip(known_addr[source])) ||

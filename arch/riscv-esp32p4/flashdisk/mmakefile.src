@@ -1,0 +1,18 @@
+include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
+
+USER_INCLUDES := -I$(SRCDIR)/arch/riscv-esp32p4/kernel -I$(SRCDIR)/rom/kernel
+USER_LDFLAGS := -static
+USER_CPPFLAGS := $(P4_BOARD_CPPFLAGS)
+
+FLASHDISKFILES := flashdisk_device
+ifndef P4_NO_FLASHDISK_BOOTNODE
+FLASHDISKFILES += flashdisk_boot
+endif
+
+# The native device shares the kernel's serialized flash backend.
+%build_module mmake=kernel-flashdisk \
+  modname=flashdisk modtype=device version=$(AROS_TARGET_PLATFORM) \
+  files="$(FLASHDISKFILES)"
+
+%common

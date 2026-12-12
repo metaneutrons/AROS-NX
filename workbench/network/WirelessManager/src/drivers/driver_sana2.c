@@ -421,10 +421,15 @@ static int wpa_driver_sana2_associate(
 		{S2INFO_WPAInfo, (params->wpa_ie_len > 0) ?
 			(UPINT)params->wpa_ie : (UPINT)NULL},
 		{S2INFO_AuthTypes, params->auth_alg},
-		/* Only sent if the driver claimed the 4-way offload below; when we
-		 * run the handshake ourselves wpa_supplicant leaves these NULL. */
-		{(params->passphrase != NULL) ? S2INFO_Passphrase : TAG_IGNORE,
-			(UPINT)params->passphrase},
+		/* The PMK, only for a device that runs the 4-way handshake (see
+		 * get_capa); when we run it ourselves wpa_supplicant leaves psk
+		 * NULL. For PSK the passphrase is not sent: the PMK is the key. */
+		{(params->psk != NULL) ? S2INFO_PMK : TAG_IGNORE,
+			(UPINT)params->psk},
+		/* The SAE password, only for a device that runs SAE; no PMK then. */
+		{(params->passphrase != NULL &&
+			params->key_mgmt_suite == KEY_MGMT_SAE) ?
+			S2INFO_Passphrase : TAG_IGNORE, (UPINT)params->passphrase},
 		{TAG_END, 0}};
 
 	if (ssid == NULL) {
@@ -476,6 +481,7 @@ static int wpa_driver_sana2_get_capa(void *priv, struct wpa_driver_capa *capa)
 	int i;
 	struct IOSana2Req *request = drv->request;
 	APTR pool;
+	ULONG wireless_caps = 0;
 
 	os_memset(capa, 0, sizeof(*capa));
 
@@ -518,10 +524,21 @@ static int wpa_driver_sana2_get_capa(void *priv, struct wpa_driver_capa *capa)
 	if (!drv->hard_mac)
 		capa->flags = WPA_DRIVER_FLAGS_USER_SPACE_MLME;
 
-	/* No 4-way offload: the newer FullMAC firmware (CYW43456) has no
-	 * internal supplicant - sup_wpa comes back BCME_UNSUPPORTED - so we run
-	 * the handshake here and hand the driver the keys with S2_SETKEY, the
-	 * way brcmfmac and OpenBSD's bwfm do it. */
+	/* A device that runs the 4-way handshake itself says so, and then gets
+	 * the PMK with S2_SETOPTIONS. Without the command, or without the
+	 * flag, we run the handshake here and hand the driver the keys with
+	 * S2_SETKEY. That is the case for bwfm: the newer FullMAC firmware
+	 * (CYW43456) has no internal supplicant - sup_wpa comes back
+	 * BCME_UNSUPPORTED - which is also how brcmfmac and OpenBSD's bwfm do it. */
+	request->ios2_Req.io_Command = S2_GETWIRELESSCAPS;
+	request->ios2_StatData = &wireless_caps;
+	if (DoIO((APTR)request) == 0)
+	{
+		if ((wireless_caps & S2WCAPF_4WAY_HANDSHAKE_STA_PSK) != 0)
+			capa->flags |= WPA_DRIVER_FLAGS_4WAY_HANDSHAKE;
+		if ((wireless_caps & S2WCAPF_SAE_OFFLOAD_STA) != 0)
+			capa->flags |= WPA_DRIVER_FLAGS_SAE_OFFLOAD_STA;
+	}
 
 	return 0;
 }

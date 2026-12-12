@@ -1,0 +1,310 @@
+#
+#   The base volume in flash: a small bootable system for the board.
+#
+#   Stage the local userland and format either the flash system volume
+#   or the JC1060 desktop SD image.
+#
+#   The fields a formatter would otherwise take from the clock are fixed, so
+#   the same build gives the same image.
+#
+
+include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
+
+IMAGEDIR      := $(AROSDIR)/boot/esp32p4
+BASESTAGE     := $(GENDIR)/$(CURDIR)/basestage
+BASEVOLUME    := $(IMAGEDIR)/aros-basevolume.img
+MKFAT32       := $(SRCDIR)/$(CURDIR)/mkfat32.py
+STARTUP       := $(SRCDIR)/$(CURDIR)/content/S/Startup-Sequence
+
+ifeq ($(P4_SYSTEM_VOLUME),sd)
+IMAGEDIR      := $(AROSARCHDIR)
+BASESTAGE     := $(GENDIR)/$(CURDIR)/desktop-stage
+BASEVOLUME    := $(IMAGEDIR)/aros-desktop-sd.img
+STARTUP       := $(STARTUP).sd
+BASE_FORMAT   := --size-mb 64 --part-start 2048 --fat-bits 32 --writable
+BASE_SERIAL   ?= 0xa5051d22
+BASE_LABEL    ?= AROSP4DESK
+else
+BASE_FORMAT   := --size-bytes $(P4_BOARD_FLASHDISK_SIZE_BYTES) --part-start 1 --fat-bits 16
+endif
+
+# The A/B flash profile has no general-purpose flash SYS volume. Its only
+# FAT image is the self-contained recovery environment, kept in its own
+# directory so deployment tooling cannot confuse it with legacy basevolume.
+RECOVERY_BUILD :=
+ifeq ($(P4_FLASH_LAYOUT),ab)
+ifeq ($(P4_SYSTEM_VOLUME),flash)
+RECOVERY_BUILD := 1
+BASESTAGE     := $(GENDIR)/$(CURDIR)/recovery-stage
+BASEVOLUME    := $(AROSDIR)/boot/esp32p4/recovery/aros-recovery.img
+STARTUP       := $(SRCDIR)/$(CURDIR)/content/S/Startup-Sequence.recovery
+BASE_SERIAL   ?= 0xa5051d23
+BASE_LABEL    ?= AROSP4REC
+endif
+endif
+
+BASE_SERIAL    ?= 0xa5051d20
+BASE_TIMESTAMP ?= 2026-01-01
+BASE_LABEL     ?= AROSP4BASE
+
+# The ENVARC: volume for the writable arosenv partition, on boards that
+# have one. Its first contents are what the base volume carries in
+# Prefs/Env-Archive; after that the board keeps its own.
+ENVSTAGE       := $(GENDIR)/$(CURDIR)/envstage
+ENVVOLUME      := $(IMAGEDIR)/aros-envvolume.img
+ENV_SERIAL     ?= 0xa5051d21
+ENV_LABEL      ?= AROSP4ENV
+
+# The SSH host key, made on the build host once and reused
+SSH_HOST_KEY   := $(GENDIR)/$(CURDIR)/ssh_host_key
+RECOVERY_SSH_AUTHORIZED_KEYS ?= $(BASE_SSH_AUTHORIZED_KEYS)
+
+# The everyday commands; all of C: does not fit the 4 MB volume
+BASE_C := Assign Avail Copy Date Delete Dir Info List MakeDir Mount \
+          Protect Rename Search Status Type Version Wait Which Join Sort \
+          Ask Reboot Execute LoadResource Resident Relabel SetDate Touch \
+          Filenote Lock DiskChange AddBuffers Break scp
+
+# The C runtime the C: commands open at run time; locale.library (with
+# the iffparse.library it reads its preferences with) is also what
+# ram.handler needs to start, so without it there is no RAM:. fd,
+# usergroup and dos64 are what posixc and the network stack open, and
+# AROSTCP will not start without rexxsyslib and commodities.
+BASE_LIBS := stdc.library stdcio.library posixc.library locale.library \
+             iffparse.library fd.library usergroup.library dos64.library \
+             rexxsyslib.library commodities.library
+
+# The desktop: Wanderer on Zune, with the libraries it opens, the PNG
+# datatype the theme's images need, and IPrefs to apply the preferences
+BASE_WB_LIBS := asl.library coolimages.library cybergraphics.library \
+                datatypes.library diskfont.library icon.library \
+                muimaster.library muiscreen.library workbench.library \
+                png.library z1.library
+BASE_WB_C    := AddDataTypes IPrefs
+WB_THEME     := AROSDefault
+BUILD_DESKTOP := $(if $(filter sd,$(P4_SYSTEM_VOLUME)),1,$(if $(filter factory,$(P4_FLASH_LAYOUT)),1))
+
+# Network drivers
+BASE_NETDEVS := dwmac.device
+
+# AROSTCP for IPv4 with its DHCP service, from System/Network as a full
+# installation lays it out; the board's db/ files replace the stock ones
+# below (content/System)
+BASE_NET := System/Network/AROSTCP/C/AROSTCP \
+            System/Network/AROSTCP/C/dhclient \
+            System/Network/AROSTCP/Libs/inet.prot \
+            System/Network/AROSTCP/Libs/transport.prot \
+            System/Network/AROSTCP/Libs/netconfig.atcp \
+            System/Network/AROSTCP/Libs/resolver.atcp \
+            System/Network/AROSTCP/Libs/packet.atcp \
+            System/Network/AROSTCP/Libs/admin.atcp \
+            System/Network/Services/dhcpd \
+            System/Network/Services/sshd
+BASE_NETDB := general.config group hosts inet.access interfaces netdb \
+              netdb-myhost networks passwd protocols services static-routes
+
+#MM kernel-basevolume-esp32p4-riscv : workbench-c compiler-stdc compiler-stdcio \
+#MM     compiler-posixc workbench-libs-locale workbench-libs-iffparse \
+#MM     workbench-libs-fd \
+#MM     workbench-libs-usergroup kernel-dos64 workbench-libs-rexxsyslib \
+#MM     workbench-libs-commodities \
+#MM     workbench-devs-networks-dwmac \
+#MM     workbench-network-stacks-arostcp-bsdsocket \
+#MM     workbench-network-stacks-arostcp-services-dhcp \
+#MM     workbench-network-stacks-arostcp-db network-dhcp-client \
+#MM     workbench-network-sshd workbench-network-sshd-svccfg \
+#MM     workbench-network-scp \
+#MM     workbench-system-wanderer workbench-libs-asl workbench-libs-cgfx \
+#MM     workbench-libs-coolimages workbench-libs-datatypes \
+#MM     workbench-libs-diskfont workbench-libs-icon workbench-libs-muimaster \
+#MM     workbench-libs-muiscreen workbench-libs-workbench workbench-libs-png \
+#MM     workbench-libs-z workbench-datatypes-picture workbench-datatypes-png \
+#MM     workbench-devs-datatypes workbench-c-adddatatypes workbench-c-iprefs \
+#MM     workbench-prefs-touchscreen
+ifeq ($(P4_FLASH_LAYOUT),ab)
+ifeq ($(P4_SYSTEM_VOLUME),sd)
+# The 64 MB card keeps the everyday commands above
+BASE_C += FlashDeploy Run WirelessManager
+else
+BASE_C := Assign Copy Delete FlashDeploy Info List MakeDir Reboot Run scp Type
+endif
+ifeq ($(RECOVERY_BUILD),1)
+BASE_C += Protect Setenv NVS
+#MM- kernel-basevolume-esp32p4-riscv : tools-nvs-esp32p4-riscv tools-sddeploy-esp32p4-riscv workbench-c-shellcommands
+endif
+#MM- kernel-basevolume-esp32p4-riscv : tools-flashdeploy-esp32p4-riscv workbench-network-wirelessmanager
+endif
+
+#MM kernel-distribution-esp32p4-riscv : kernel-package-esp32p4-ab kernel-basevolume-esp32p4-riscv
+kernel-distribution-esp32p4-riscv:
+	@test "$(P4_SYSTEM_VOLUME)" = sd || { echo "The distribution target requires P4_SYSTEM_VOLUME=sd"; exit 1; }
+	@$(CP) "$(OSGENDIR)/boot/aros-esp32p4.bin" "$(IMAGEDIR)/aros-esp32p4.bin"
+
+
+kernel-basevolume-esp32p4-riscv :
+	@$(RM) -r $(BASESTAGE)
+	@$(MKDIR) -p $(BASESTAGE)/C $(BASESTAGE)/S $(BASESTAGE)/Libs \
+	    $(BASESTAGE)/Devs/Networks $(IMAGEDIR)
+	@for f in $(BASE_C) ; do \
+	    $(CP) $(AROSDIR)/C/$$f $(BASESTAGE)/C/$$f || exit 1 ; \
+	done
+	@for f in $(BASE_LIBS) ; do \
+	    $(CP) $(AROSDIR)/Libs/$$f $(BASESTAGE)/Libs/$$f || exit 1 ; \
+	done
+	@for f in $(BASE_NETDEVS) ; do \
+	    $(CP) $(AROSDIR)/Devs/Networks/$$f $(BASESTAGE)/Devs/Networks/$$f \
+	        || exit 1 ; \
+	done
+ifeq ($(BUILD_DESKTOP),1)
+	@for f in $(BASE_WB_LIBS) ; do \
+	    $(CP) $(AROSDIR)/Libs/$$f $(BASESTAGE)/Libs/$$f || exit 1 ; \
+	done
+	@for f in $(BASE_WB_C) ; do \
+	    $(CP) $(AROSDIR)/C/$$f $(BASESTAGE)/C/$$f || exit 1 ; \
+	done
+	@$(MKDIR) -p $(BASESTAGE)/Classes/DataTypes $(BASESTAGE)/Devs/DataTypes \
+	    $(BASESTAGE)/System $(BASESTAGE)/Prefs/Presets/Themes
+	@$(CP) -r $(AROSDIR)/Classes/Zune $(BASESTAGE)/Classes/
+	@$(CP) $(AROSDIR)/Classes/DataTypes/picture.datatype \
+	    $(AROSDIR)/Classes/DataTypes/png.datatype $(BASESTAGE)/Classes/DataTypes/
+	@$(CP) $(AROSDIR)/Devs/DataTypes/PNG $(BASESTAGE)/Devs/DataTypes/PNG
+	@$(CP) -r $(AROSDIR)/System/Wanderer $(BASESTAGE)/System/
+	@# The touch panel's calibration and gesture editor; what it saves
+	@# goes to ENVARC:Sys, which is the writable arosenv partition
+	@$(MKDIR) -p $(BASESTAGE)/Prefs
+	@$(CP) $(AROSDIR)/Prefs/Touchscreen $(AROSDIR)/Prefs/Touchscreen.info \
+	    $(BASESTAGE)/Prefs/
+	@$(CP) -r $(SRCDIR)/images/Themes/$(WB_THEME) \
+	    $(BASESTAGE)/Prefs/Presets/Themes/
+endif
+	@for f in $(BASE_NET) ; do \
+	    $(MKDIR) -p $(BASESTAGE)/`dirname $$f` && \
+	    $(CP) $(AROSDIR)/$$f $(BASESTAGE)/$$f || exit 1 ; \
+	done
+	@$(MKDIR) -p $(BASESTAGE)/System/Network/AROSTCP/db/services.d
+	@for f in $(BASE_NETDB) ; do \
+	    $(CP) $(AROSDIR)/System/Network/AROSTCP/db/$$f \
+	        $(BASESTAGE)/System/Network/AROSTCP/db/$$f || exit 1 ; \
+	done
+	@$(CP) $(AROSDIR)/System/Network/AROSTCP/db/services.d/dhcp \
+	    $(BASESTAGE)/System/Network/AROSTCP/db/services.d/dhcp
+	@# The recovery sequence starts sshd only after its per-board key is
+	@# restored from NVS or successfully created and persisted.
+ifeq ($(RECOVERY_BUILD),1)
+	@$(CP) $(AROSDIR)/System/Network/AROSTCP/db/services.d/sshd \
+	    $(BASESTAGE)/System/Network/AROSTCP/db/services.d/sshd
+	@$(SED) -e 's/^Enabled=no/Enabled=yes/' \
+	    $(AROSDIR)/System/Network/AROSTCP/db/services.d/sshd \
+	    > $(BASESTAGE)/S/sshd.service-enabled
+else
+	@$(SED) -e 's/^Enabled=no/Enabled=yes/' \
+	    $(AROSDIR)/System/Network/AROSTCP/db/services.d/sshd \
+	    > $(BASESTAGE)/System/Network/AROSTCP/db/services.d/sshd
+endif
+ifeq ($(P4_SYSTEM_VOLUME),flash)
+ifeq ($(RECOVERY_BUILD),1)
+	@# Recovery accepts an optional public key but never embeds a host secret.
+	@$(MKDIR) -p $(BASESTAGE)/Prefs/Env-Archive/SSH
+	@if [ -n "$(RECOVERY_SSH_AUTHORIZED_KEYS)" ] ; then \
+	    test -f "$(RECOVERY_SSH_AUTHORIZED_KEYS)" || { echo "Recovery authorized-key file not found"; exit 1; }; \
+	    $(CP) "$(RECOVERY_SSH_AUTHORIZED_KEYS)" \
+	        $(BASESTAGE)/Prefs/Env-Archive/SSH/authorized_keys || exit 1 ; \
+	fi
+	@# C:NVS and C:SDdeploy are recovery-only tools. SDdeploy is built in
+	@# boot/esp32p4 by its target and is staged under C: for SSH deployment.
+	@$(CP) $(AROSDIR)/boot/esp32p4/SDdeploy $(BASESTAGE)/C/SDdeploy
+
+else
+	@# Legacy flash keeps its existing build-host key behavior. The recovery
+	@# A/B profile above deliberately does not use this private key.
+	@$(MKDIR) -p $(BASESTAGE)/Prefs/Env-Archive/SSH
+	@if [ ! -f $(SSH_HOST_KEY) ] ; then \
+	    ssh-keygen -q -t rsa -b 2048 -m PEM -N "" -C aros-esp32p4 \
+	        -f $(SSH_HOST_KEY) || exit 1 ; \
+	fi
+	@$(CP) $(SSH_HOST_KEY) $(BASESTAGE)/Prefs/Env-Archive/SSH/host_key
+	@if [ -n "$(BASE_SSH_AUTHORIZED_KEYS)" ] ; then \
+	    $(CP) $(BASE_SSH_AUTHORIZED_KEYS) \
+	        $(BASESTAGE)/Prefs/Env-Archive/SSH/authorized_keys || exit 1 ; \
+	fi
+endif
+endif
+	@$(CP) $(SRCDIR)/$(CURDIR)/content/System/Network/AROSTCP/db/* \
+	    $(BASESTAGE)/System/Network/AROSTCP/db/
+ifeq ($(P4_SYSTEM_VOLUME),sd)
+	@# The WLAN, joined by WirelessManager. The two variables are the ones
+	@# the network preferences write and AROSTCP's Package-Startup reads;
+	@# the Startup-Sequence reads them the same way. DEFER: WirelessManager
+	@# holds the device while it joins, so AROSTCP opens wlan0 once it is
+	@# free instead of skipping the interface.
+	@$(ECHO) "wlan0 DEV=DEVS:Networks/esphosted.device UNIT=0 IP=DHCP DEFER UP" \
+	    >> $(BASESTAGE)/System/Network/AROSTCP/db/interfaces
+	@$(MKDIR) -p $(BASESTAGE)/Prefs/Env-Archive/AROSTCP
+	@printf '%s' "DEVS:Networks/esphosted.device" \
+	    > $(BASESTAGE)/Prefs/Env-Archive/AROSTCP/WirelessDevice
+	@printf '%s' "True" > $(BASESTAGE)/Prefs/Env-Archive/AROSTCP/WirelessAutoRun
+endif
+	@# Debug information alone would not fit the volume; the symbols the
+	@# loader relocates against stay
+	@for f in $(BASESTAGE)/C/* $(BASESTAGE)/Libs/* \
+	          $(BASESTAGE)/Devs/Networks/* \
+	          $(BASESTAGE)/Classes/Zune/* $(BASESTAGE)/Classes/DataTypes/* \
+	          $(BASESTAGE)/System/Wanderer/Wanderer \
+	          $(BASESTAGE)/Prefs/Touchscreen ; do \
+	    [ -f $$f ] || continue ; \
+	    $(TARGET_STRIP) --strip-debug $$f || exit 1 ; \
+	done
+ifeq ($(RECOVERY_BUILD),1)
+	@$(CP) "$(STARTUP)" "$(BASESTAGE)/S/Startup-Sequence"
+
+else
+	@cat "$(STARTUP)" "$(SRCDIR)/$(CURDIR)/content/S/Startup-Sequence.common" \
+	    > "$(BASESTAGE)/S/Startup-Sequence"
+endif
+	@# BASE_DIAG=1: the Startup-Sequence with FailAt 21 and every command
+	@# echoed before it runs, then the processes, so a board without a
+	@# keyboard shows on its panel where a boot stops and why
+	@if [ "$(BASE_DIAG)" = "1" ] ; then \
+	    awk 'BEGIN { print "FailAt 21" } \
+	        /^[ \t]*(;|$$)/ { print; next } \
+	        { l = $$0; gsub(/"/, "'"'"'", l); \
+	          print "Echo \"diag: " l "\""; print } \
+	        END { print "Status" }' \
+	        $(BASESTAGE)/S/Startup-Sequence > $(BASESTAGE)/S/ss.diag && \
+	    mv $(BASESTAGE)/S/ss.diag $(BASESTAGE)/S/Startup-Sequence ; \
+	fi
+	@# The marker __dos_IsBootable() searches for, from the build's own
+	@# CPU name so it cannot drift from the target
+	@$(ECHO) "AROS boot signature" > $(BASESTAGE)/AROS.boot
+	@$(ECHO) "cpu $(AROS_TARGET_CPU)" >> $(BASESTAGE)/AROS.boot
+	@$(ECHO) "arch $(AROS_TARGET_ARCH)" >> $(BASESTAGE)/AROS.boot
+	@$(ECHO) "Creating   $(BASEVOLUME)"
+	@$(MKDIR) -p $(dir $(BASEVOLUME))
+	@$(PYTHON) $(MKFAT32) --content $(BASESTAGE) --out $(BASEVOLUME) \
+	    $(BASE_FORMAT) \
+	    --serial $(BASE_SERIAL) --timestamp $(BASE_TIMESTAMP) \
+	    --label $(BASE_LABEL)
+ifeq ($(P4_SYSTEM_VOLUME),flash)
+ifeq ($(RECOVERY_BUILD),1)
+	@$(ECHO) "Recovery image: $(BASEVOLUME)"
+else
+	@$(ECHO) "Write it with: esptool --chip esp32p4 --port <port> \
+write-flash $(P4_BOARD_FLASHDISK_OFFSET) $(BASEVOLUME)"
+	@if [ -n "$(P4_BOARD_FLASHENV_SIZE_BYTES)" ] ; then \
+	    $(RM) -r $(ENVSTAGE) && $(MKDIR) -p $(ENVSTAGE) && \
+	    $(CP) -r $(BASESTAGE)/Prefs/Env-Archive/. $(ENVSTAGE)/ && \
+	    $(ECHO) "Creating   $(ENVVOLUME)" && \
+	    $(PYTHON) $(MKFAT32) --content $(ENVSTAGE) --out $(ENVVOLUME) \
+	        --size-bytes $(P4_BOARD_FLASHENV_SIZE_BYTES) \
+	        --part-start 1 --fat-bits 12 --writable \
+	        --serial $(ENV_SERIAL) --timestamp $(BASE_TIMESTAMP) \
+	        --label $(ENV_LABEL) || exit 1 ; \
+	    $(ECHO) "Write it once (it then holds the board's settings) at \
+$(P4_BOARD_FLASHENV_OFFSET)" ; \
+	fi
+endif
+
+endif
+
+%common

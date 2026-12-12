@@ -33,5 +33,6 @@ include $(SRCDIR)/config/aros.cfg
 #MM- kernel-bluetooth-raspi-arm : kernel-bluetooth
 #MM- kernel-bluetooth-raspi-aarch64 : kernel-bluetooth
 #MM- kernel-bluetooth-amiga-m68k : kernel-bluetooth
+#MM- kernel-bluetooth-esp32p4-riscv : kernel-bluetooth-library bluetooth-shellcommands kernel-esphostedbthci-device
 
 %common
