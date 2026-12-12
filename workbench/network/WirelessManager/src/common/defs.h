@@ -43,6 +43,9 @@ typedef enum { FALSE = 0, TRUE = 1 } Boolean;
 #define WPA_KEY_MGMT_IEEE8021X_SHA256 BIT(7)
 #define WPA_KEY_MGMT_PSK_SHA256 BIT(8)
 #define WPA_KEY_MGMT_WPS BIT(9)
+/* SAE (WPA3-Personal). Only usable with a driver that runs SAE in firmware
+ * (WPA_DRIVER_FLAGS_SAE_OFFLOAD_STA); this supplicant has no host SAE. */
+#define WPA_KEY_MGMT_SAE BIT(10)
 
 static inline int wpa_key_mgmt_wpa_ieee8021x(int akm)
 {
@@ -55,7 +58,8 @@ static inline int wpa_key_mgmt_wpa_psk(int akm)
 {
 	return akm == WPA_KEY_MGMT_PSK ||
 		akm == WPA_KEY_MGMT_FT_PSK ||
-		akm == WPA_KEY_MGMT_PSK_SHA256;
+		akm == WPA_KEY_MGMT_PSK_SHA256 ||
+		akm == WPA_KEY_MGMT_SAE;
 }
 
 static inline int wpa_key_mgmt_ft(int akm)
@@ -113,7 +117,8 @@ enum wpa_key_mgmt {
 	KEY_MGMT_FT_PSK,
 	KEY_MGMT_802_1X_SHA256,
 	KEY_MGMT_PSK_SHA256,
-	KEY_MGMT_WPS
+	KEY_MGMT_WPS,
+	KEY_MGMT_SAE
 };
 
 /**

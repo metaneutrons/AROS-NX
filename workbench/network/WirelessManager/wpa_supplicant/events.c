@@ -73,7 +73,8 @@ static int wpa_supplicant_select_config(struct wpa_supplicant *wpa_s)
 			      WPA_KEY_MGMT_WPA_NONE |
 			      WPA_KEY_MGMT_FT_PSK | WPA_KEY_MGMT_FT_IEEE8021X |
 			      WPA_KEY_MGMT_PSK_SHA256 |
-			      WPA_KEY_MGMT_IEEE8021X_SHA256)) {
+			      WPA_KEY_MGMT_IEEE8021X_SHA256 |
+			      WPA_KEY_MGMT_SAE)) {
 		u8 wpa_ie[80];
 		size_t wpa_ie_len = sizeof(wpa_ie);
 		wpa_supplicant_set_suites(wpa_s, NULL, ssid,
@@ -343,7 +344,8 @@ static int wpa_supplicant_ssid_bss_match(struct wpa_supplicant *wpa_s,
 			break;
 		}
 
-		if (!(ie.key_mgmt & ssid->key_mgmt)) {
+		if (!wpas_usable_key_mgmt(wpa_s, ie.key_mgmt &
+					  wpas_network_key_mgmt(wpa_s, ssid))) {
 			wpa_printf(MSG_DEBUG, "   skip RSN IE - key mgmt "
 				   "mismatch");
 			break;
@@ -616,7 +618,7 @@ wpa_supplicant_select_bss_non_wpa(struct wpa_supplicant *wpa_s,
 			     (WPA_KEY_MGMT_IEEE8021X | WPA_KEY_MGMT_PSK |
 			      WPA_KEY_MGMT_FT_IEEE8021X | WPA_KEY_MGMT_FT_PSK |
 			      WPA_KEY_MGMT_IEEE8021X_SHA256 |
-			      WPA_KEY_MGMT_PSK_SHA256)) &&
+			      WPA_KEY_MGMT_PSK_SHA256 | WPA_KEY_MGMT_SAE)) &&
 			    (wpa_ie_len != 0 || rsn_ie_len != 0)) {
 				wpa_printf(MSG_DEBUG, "   skip - "
 					   "WPA network");
@@ -1213,11 +1215,10 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 	}
 	wpa_supplicant_cancel_scan(wpa_s);
 
-	if ((wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE) &&
-	    wpa_key_mgmt_wpa_psk(wpa_s->key_mgmt)) {
+	if (wpas_driver_handshake(wpa_s)) {
 		/*
 		 * We are done; the driver will take care of RSN 4-way
-		 * handshake.
+		 * handshake (and of SAE before it).
 		 */
 		wpa_supplicant_cancel_auth_timeout(wpa_s);
 		wpa_supplicant_set_state(wpa_s, WPA_COMPLETED);

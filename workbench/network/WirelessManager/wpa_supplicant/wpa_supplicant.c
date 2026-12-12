@@ -706,6 +706,42 @@ enum wpa_cipher cipher_suite2driver(int cipher)
 }
 
 
+/* Key management suites this driver can complete. There is no host SAE:
+ * SAE needs a driver that runs it in firmware. */
+int wpas_usable_key_mgmt(struct wpa_supplicant *wpa_s, int key_mgmt)
+{
+	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SAE_OFFLOAD_STA))
+		key_mgmt &= ~WPA_KEY_MGMT_SAE;
+	return key_mgmt;
+}
+
+
+/* Key management suites a network may use. A WPA-PSK network that has a
+ * passphrase may also use SAE with the same password when the driver runs
+ * SAE, so a network entered with a passphrase works with WPA3-Personal
+ * access points too. A raw PSK is no SAE password. */
+int wpas_network_key_mgmt(struct wpa_supplicant *wpa_s, struct wpa_ssid *ssid)
+{
+	int key_mgmt = ssid->key_mgmt;
+
+	if ((wpa_s->drv_flags & WPA_DRIVER_FLAGS_SAE_OFFLOAD_STA) &&
+	    (key_mgmt & WPA_KEY_MGMT_PSK) && ssid->passphrase != NULL)
+		key_mgmt |= WPA_KEY_MGMT_SAE;
+	return key_mgmt;
+}
+
+
+/* Whether the driver completes the handshake for the current suite, so that
+ * association alone completes the connection. */
+int wpas_driver_handshake(struct wpa_supplicant *wpa_s)
+{
+	if (wpa_s->key_mgmt == WPA_KEY_MGMT_SAE)
+		return !!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SAE_OFFLOAD_STA);
+	return (wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE) &&
+		wpa_key_mgmt_wpa_psk(wpa_s->key_mgmt);
+}
+
+
 enum wpa_key_mgmt key_mgmt2driver(int key_mgmt)
 {
 	switch (key_mgmt) {
@@ -727,6 +763,8 @@ enum wpa_key_mgmt key_mgmt2driver(int key_mgmt)
 		return KEY_MGMT_PSK_SHA256;
 	case WPA_KEY_MGMT_WPS:
 		return KEY_MGMT_WPS;
+	case WPA_KEY_MGMT_SAE:
+		return KEY_MGMT_SAE;
 	case WPA_KEY_MGMT_PSK:
 	default:
 		return KEY_MGMT_PSK;
@@ -761,10 +799,10 @@ static int wpa_supplicant_suites_from_ai(struct wpa_supplicant *wpa_s,
 			ie->pairwise_cipher, ssid->pairwise_cipher);
 		return -1;
 	}
-	if (!(ie->key_mgmt & ssid->key_mgmt)) {
+	if (!(ie->key_mgmt & wpas_network_key_mgmt(wpa_s, ssid))) {
 		wpa_msg(wpa_s, MSG_INFO, "WPA: Driver used disabled key "
 			"management 0x%x (mask 0x%x) - reject",
-			ie->key_mgmt, ssid->key_mgmt);
+			ie->key_mgmt, wpas_network_key_mgmt(wpa_s, ssid));
 		return -1;
 	}
 
@@ -801,7 +839,7 @@ int wpa_supplicant_set_suites(struct wpa_supplicant *wpa_s,
 			      u8 *wpa_ie, size_t *wpa_ie_len)
 {
 	struct wpa_ie_data ie;
-	int sel, proto;
+	int sel, proto, key_mgmt;
 	const u8 *bss_wpa, *bss_rsn;
 	struct wpa_driver_capa capa;
 
@@ -810,6 +848,7 @@ int wpa_supplicant_set_suites(struct wpa_supplicant *wpa_s,
 		bss_rsn = wpa_bss_get_ie(bss, WLAN_EID_RSN);
 	} else
 		bss_wpa = bss_rsn = NULL;
+	key_mgmt = wpas_network_key_mgmt(wpa_s, ssid);
 
 	if (wpa_drv_get_capa(wpa_s, &capa) == 0) {
 		if (!(capa.key_mgmt & WPA_DRIVER_CAPA_KEY_MGMT_WPA2_PSK)) {
@@ -824,14 +863,14 @@ int wpa_supplicant_set_suites(struct wpa_supplicant *wpa_s,
 	    wpa_parse_wpa_ie(bss_rsn, 2 + bss_rsn[1], &ie) == 0 &&
 	    (ie.group_cipher & ssid->group_cipher) &&
 	    (ie.pairwise_cipher & ssid->pairwise_cipher) &&
-	    (ie.key_mgmt & ssid->key_mgmt)) {
+	    (ie.key_mgmt & key_mgmt)) {
 		wpa_msg(wpa_s, MSG_DEBUG, "RSN: using IEEE 802.11i/D9.0");
 		proto = WPA_PROTO_RSN;
 	} else if (bss_wpa && (ssid->proto & WPA_PROTO_WPA) &&
 		   wpa_parse_wpa_ie(bss_wpa, 2 +bss_wpa[1], &ie) == 0 &&
 		   (ie.group_cipher & ssid->group_cipher) &&
 		   (ie.pairwise_cipher & ssid->pairwise_cipher) &&
-		   (ie.key_mgmt & ssid->key_mgmt)) {
+		   (ie.key_mgmt & key_mgmt)) {
 		wpa_msg(wpa_s, MSG_DEBUG, "WPA: using IEEE 802.11i/D3.0");
 		proto = WPA_PROTO_WPA;
 	} else if (bss) {
@@ -846,7 +885,7 @@ int wpa_supplicant_set_suites(struct wpa_supplicant *wpa_s,
 			os_memset(&ie, 0, sizeof(ie));
 			ie.group_cipher = ssid->group_cipher;
 			ie.pairwise_cipher = ssid->pairwise_cipher;
-			ie.key_mgmt = ssid->key_mgmt;
+			ie.key_mgmt = key_mgmt;
 #ifdef CONFIG_IEEE80211W
 			ie.mgmt_group_cipher =
 				ssid->ieee80211w != NO_MGMT_FRAME_PROTECTION ?
@@ -922,8 +961,11 @@ int wpa_supplicant_set_suites(struct wpa_supplicant *wpa_s,
 		return -1;
 	}
 
-	sel = ie.key_mgmt & ssid->key_mgmt;
+	sel = wpas_usable_key_mgmt(wpa_s, ie.key_mgmt & key_mgmt);
 	if (0) {
+	} else if (sel & WPA_KEY_MGMT_SAE) {
+		wpa_s->key_mgmt = WPA_KEY_MGMT_SAE;
+		wpa_msg(wpa_s, MSG_DEBUG, "WPA: using KEY_MGMT SAE");
 #ifdef CONFIG_IEEE80211R
 	} else if (sel & WPA_KEY_MGMT_FT_IEEE8021X) {
 		wpa_s->key_mgmt = WPA_KEY_MGMT_FT_IEEE8021X;
@@ -1107,7 +1149,7 @@ void wpa_supplicant_associate(struct wpa_supplicant *wpa_s,
 			       WPA_KEY_MGMT_FT_IEEE8021X |
 			       WPA_KEY_MGMT_FT_PSK |
 			       WPA_KEY_MGMT_IEEE8021X_SHA256 |
-			       WPA_KEY_MGMT_PSK_SHA256))) {
+			       WPA_KEY_MGMT_PSK_SHA256 | WPA_KEY_MGMT_SAE))) {
 		int try_opportunistic;
 		try_opportunistic = ssid->proactive_key_caching &&
 			(ssid->proto & WPA_PROTO_RSN);
@@ -1126,7 +1168,7 @@ void wpa_supplicant_associate(struct wpa_supplicant *wpa_s,
 		   (WPA_KEY_MGMT_PSK | WPA_KEY_MGMT_IEEE8021X |
 		    WPA_KEY_MGMT_WPA_NONE | WPA_KEY_MGMT_FT_PSK |
 		    WPA_KEY_MGMT_FT_IEEE8021X | WPA_KEY_MGMT_PSK_SHA256 |
-		    WPA_KEY_MGMT_IEEE8021X_SHA256)) {
+		    WPA_KEY_MGMT_IEEE8021X_SHA256 | WPA_KEY_MGMT_SAE)) {
 		wpa_ie_len = sizeof(wpa_ie);
 		if (wpa_supplicant_set_suites(wpa_s, NULL, ssid,
 					      wpa_ie, &wpa_ie_len)) {
@@ -1224,6 +1266,11 @@ void wpa_supplicant_associate(struct wpa_supplicant *wpa_s,
 		if (ssid->psk_set)
 			params.psk = ssid->psk;
 	}
+	/* SAE runs in the driver's firmware and needs the password itself;
+	 * a PSK derived from it is no substitute. */
+	if ((wpa_s->drv_flags & WPA_DRIVER_FLAGS_SAE_OFFLOAD_STA) &&
+	    params.key_mgmt_suite == KEY_MGMT_SAE)
+		params.passphrase = ssid->passphrase;
 
 	params.drop_unencrypted = use_crypt;
 
@@ -1744,8 +1791,7 @@ void wpa_supplicant_rx_eapol(void *ctx, const u8 *src_addr,
 	}
 
 	if (wpa_s->eapol_received == 0 &&
-	    (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE) ||
-	     !wpa_key_mgmt_wpa_psk(wpa_s->key_mgmt) ||
+	    (!wpas_driver_handshake(wpa_s) ||
 	     wpa_s->wpa_state != WPA_COMPLETED) &&
 	    (wpa_s->current_ssid == NULL ||
 	     wpa_s->current_ssid->mode != IEEE80211_MODE_IBSS)) {
@@ -1784,7 +1830,8 @@ void wpa_supplicant_rx_eapol(void *ctx, const u8 *src_addr,
 	    eapol_sm_rx_eapol(wpa_s->eapol, src_addr, buf, len) > 0)
 		return;
 	wpa_drv_poll(wpa_s);
-	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE))
+	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE) &&
+	    !wpas_driver_handshake(wpa_s))
 		wpa_sm_rx_eapol(wpa_s->wpa, src_addr, buf, len);
 	else if (wpa_key_mgmt_wpa_ieee8021x(wpa_s->key_mgmt)) {
 		/*

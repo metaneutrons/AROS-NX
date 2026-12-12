@@ -498,6 +498,9 @@ void wpa_supplicant_terminate_proc(struct wpa_global *global);
 void wpa_supplicant_rx_eapol(void *ctx, const u8 *src_addr,
 			     const u8 *buf, size_t len);
 enum wpa_key_mgmt key_mgmt2driver(int key_mgmt);
+int wpas_usable_key_mgmt(struct wpa_supplicant *wpa_s, int key_mgmt);
+int wpas_network_key_mgmt(struct wpa_supplicant *wpa_s, struct wpa_ssid *ssid);
+int wpas_driver_handshake(struct wpa_supplicant *wpa_s);
 enum wpa_cipher cipher_suite2driver(int cipher);
 
 /* events.c */

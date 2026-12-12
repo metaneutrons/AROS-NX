@@ -502,6 +502,9 @@ struct wpa_driver_capa {
 #define WPA_DRIVER_FLAGS_AP		0x00000040
 /* Driver needs static WEP key setup after association has been completed */
 #define WPA_DRIVER_FLAGS_SET_KEYS_AFTER_ASSOC_DONE	0x00000080
+/* Driver runs SAE and the following 4-way handshake in firmware and takes
+ * the SAE password in wpa_driver_associate_params::passphrase. */
+#define WPA_DRIVER_FLAGS_SAE_OFFLOAD_STA	0x00000100
 	unsigned int flags;
 
 	int max_scan_ssids;

@@ -33,7 +33,7 @@
 #define S2INFO_WPAInfo        (TAG_USER + 12)
 #define S2INFO_Band           (TAG_USER + 13)
 #define S2INFO_DefaultKeyNo   (TAG_USER + 14)
-#define S2INFO_Passphrase     (TAG_USER + 15)  /* PSK passphrase (driver-side 4-way) */
+#define S2INFO_Passphrase     (TAG_USER + 15)  /* passphrase (driver-side 4-way), SAE password */
 #define S2INFO_Disassociate   (TAG_USER + 16)  /* S2_SETOPTIONS: leave the network */
 #define S2INFO_PMK            (TAG_USER + 17)  /* 32-byte PMK (S2WCAPF_4WAY_HANDSHAKE_STA_PSK) */
 
@@ -83,6 +83,12 @@
  * (NL80211_EXT_FEATURE_4WAY_HANDSHAKE_STA_PSK). It takes the PMK as
  * S2INFO_PMK with S2_SETOPTIONS, as nl80211 passes NL80211_ATTR_PMK. */
 #define S2WCAPF_4WAY_HANDSHAKE_STA_PSK (1 << 0)
+/* The device runs SAE (WPA3-Personal) authentication in station mode,
+ * and the 4-way handshake after it with management frame protection
+ * (NL80211_EXT_FEATURE_SAE_OFFLOAD). When S2INFO_WPAInfo names the SAE
+ * key management suite, it takes the SAE password as S2INFO_Passphrase
+ * with S2_SETOPTIONS, as nl80211 passes NL80211_ATTR_SAE_PASSWORD. */
+#define S2WCAPF_SAE_OFFLOAD_STA (1 << 1)
 
 /* Network topologies */
 
