@@ -35,6 +35,7 @@
 #define S2INFO_DefaultKeyNo   (TAG_USER + 14)
 #define S2INFO_Passphrase     (TAG_USER + 15)  /* PSK passphrase (driver-side 4-way) */
 #define S2INFO_Disassociate   (TAG_USER + 16)  /* S2_SETOPTIONS: leave the network */
+#define S2INFO_PMK            (TAG_USER + 17)  /* 32-byte PMK (S2WCAPF_4WAY_HANDSHAKE_STA_PSK) */
 
 /* Wireless Commands */
 
@@ -50,6 +51,10 @@
 #define S2_WRITEMGMT        0xc016
 #define S2_GETRADIOBANDS    0xc017
 #define S2_GETCRYPTTYPES    0xc018
+/* S2_GETWIRELESSCAPS: ios2_StatData points to a ULONG that the device sets
+ * to its S2WCAPF_* flags. A device that does not know the command has none
+ * of them. */
+#define S2_GETWIRELESSCAPS  0xc019
 
 /* Encryption types */
 
@@ -64,6 +69,20 @@
 #define S2BAND_B 1
 #define S2BAND_G 2
 #define S2BAND_N 3
+
+/* Wireless capability flags (S2_GETWIRELESSCAPS)
+ *
+ * The flags follow the extended features of Linux nl80211; further ones
+ * may follow the same way, for example for the 802.1X handshake, for AP
+ * mode or for SAE that the host runs through the device. For a device
+ * that has one of them, S2EVENT_CONNECT means that the port is authorized
+ * and open for data, as NL80211_CMD_PORT_AUTHORIZED does, and the device
+ * may refuse S2_SETOPTIONS when the key material it needs is missing. */
+
+/* The device runs the WPA/WPA2-PSK 4-way handshake in station mode
+ * (NL80211_EXT_FEATURE_4WAY_HANDSHAKE_STA_PSK). It takes the PMK as
+ * S2INFO_PMK with S2_SETOPTIONS, as nl80211 passes NL80211_ATTR_PMK. */
+#define S2WCAPF_4WAY_HANDSHAKE_STA_PSK (1 << 0)
 
 /* Network topologies */
 
