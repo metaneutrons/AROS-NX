@@ -4,23 +4,6 @@
 
 include $(SRCDIR)/config/aros.cfg
 
-#
-# The D() macros in these files are compiled out, and the usual way to turn
-# them on is to edit the source.  That cannot be reproduced from a build
-# command, so they are also gated on a make variable:
-#
-#   gmake linklibs-autoinit AUTOINIT_DEBUG=1
-#
-# These functions are the PROGRAM_ENTRIES chain a loaded program walks between
-# its entry point and its main().  On a target where no program has run before
-# that stretch is silent, and a hang in it looks like the program never
-# started at all.
-#
-ifeq ($(AUTOINIT_DEBUG),1)
-USER_CPPFLAGS += -DDEBUG=1
-endif
-
-
 # list of automatically linked libs - included by the gcc spec file.
 AUTOFILE := \
 	auto
@@ -28,6 +11,7 @@ AUTOFILE := \
 # libraries_nolibs must come BEFORE libraries
 LIBHANDLINGFILES := \
 	functions \
+	classes \
 	dso_handle \
 	libraries_nolibs \
 	libraries
@@ -51,12 +35,7 @@ FILES := $(LIBBASEFILES) $(LIBHANDLINGFILES) $(STARTUPFILES) $(MISCFILES)
 
 #MM- core-linklibs : linklibs-autoinit
 #MM- linklibs: linklibs-autoinit
-#MM- linklibs-autoinit-includes : sdk-includes-$(AROS_TOOLCHAIN_RELEASE) \
-#MM     compiler-stdc-includes kernel-aros-includes kernel-dos-includes \
-#MM     kernel-exec-includes kernel-expansion-includes \
-#MM     kernel-intuition-includes workbench-libs-workbench-includes
-#MM linklibs-autoinit : linklibs-autoinit-includes linklibs-autoinit-autofile
-#MM linklibs-autoinit32 : linklibs-autoinit-includes linklibs-autoinit-autofile
+#MM linklibs-autoinit : includes includes-copy kernel-expansion-includes kernel-oop-includes linklibs-autoinit-autofile
 
 %copy_includes includes="autoinit.h detach.h" path=aros
 

@@ -15,6 +15,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM     kernel-usb-classes-cdcacm               \
 #MM     kernel-usb-classes-cdceth               \
 #MM     kernel-usb-classes-lan78xx              \
+#MM     kernel-usb-classes-smsc95xx             \
 #MM     kernel-usb-classes-dm9601eth            \
 #MM     kernel-usb-classes-dfu                  \
 #MM     kernel-usb-classes-egalaxtouch          \
@@ -25,12 +26,14 @@ include $(SRCDIR)/config/aros.cfg
 #MM     kernel-usb-classes-printer              \
 #MM     kernel-usb-classes-ptp                  \
 #MM     kernel-usb-classes-rawwrap              \
+#MM     kernel-usb-classes-fido                 \
 #MM     kernel-usb-classes-serialcp210x         \
 #MM     kernel-usb-classes-serialpl2303         \
 #MM     kernel-usb-classes-simplemidi           \
 #MM     kernel-usb-classes-stir4200             \
 #MM     kernel-usb-classes-rndis                \
-#MM     kernel-usb-classes-felsunxi
+#MM     kernel-usb-classes-felsunxi             \
+#MM     kernel-usb-classes-xbid
 
 # Build complete set of classes on disk
 #MM kernel-usb-classes :                        \
@@ -61,6 +64,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM     kernel-usb-classes-cdcacm-clean         \
 #MM     kernel-usb-classes-cdceth-clean         \
 #MM     kernel-usb-classes-lan78xx-clean        \
+#MM     kernel-usb-classes-smsc95xx-clean       \
 #MM     kernel-usb-classes-dm9601eth-clean      \
 #MM     kernel-usb-classes-dfu-clean            \
 #MM     kernel-usb-classes-egalaxtouch-clean    \
@@ -75,6 +79,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM     kernel-usb-classes-printer-clean        \
 #MM     kernel-usb-classes-ptp-clean            \
 #MM     kernel-usb-classes-rawwrap-clean        \
+#MM     kernel-usb-classes-fido-clean           \
 #MM     kernel-usb-classes-serialcp210x-clean   \
 #MM     kernel-usb-classes-serialpl2303-clean   \
 #MM     kernel-usb-classes-simplemidi-clean     \

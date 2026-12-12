@@ -354,6 +354,59 @@ void GM_UNIQUENAME(bReleaseServiceBinding)(struct BTHidBase *nh, struct BTHidBin
 
 
 /* /// "btcGetAttrsA()" */
+/*****************************************************************************
+    NAME
+        LONG btcGetAttrsA(
+
+    SYNOPSIS
+        ULONG type, APTR btstruct, struct TagItem * tags)
+
+    FUNCTION
+        Read attributes of bthid.class or one of its bindings.
+
+    INPUTS
+        type - BCGA_CLASS or BCGA_BINDING.
+        btstruct - Live binding returned by this class for BCGA_BINDING;
+            ignored for BCGA_CLASS.
+        tags - Terminated query tag list, or NULL. Each supported tag
+            supplies the address of writable storage of the stated type.
+
+    TAGS
+        For BCGA_CLASS:
+        BCCA_Priority (SIPTR *) - Binding priority; 0.
+        BCCA_Description (STRPTR *) - Borrowed description string.
+        BCCA_HasClassCfgGUI (IPTR *) - TRUE.
+        BCCA_HasBindingCfgGUI (IPTR *) - TRUE.
+        BCCA_AfterDOSRestart (IPTR *) - FALSE.
+        BCCA_UsingDefaultCfg (IPTR *) - Whether the class uses its default
+        configuration.
+
+        For BCGA_BINDING:
+        BCBA_UsingDefaultCfg (IPTR *) - Whether the binding uses its default
+        configuration.
+        BCBA_Device (struct BtDevice **) - Borrowed device pointer.
+        BCBA_Service (struct BtService **) - Borrowed service pointer.
+        BCBA_Task (struct Task **) - Current binding task; may be NULL.
+
+    RESULT
+        Number of supported attributes written. Only the first occurrence
+        of each supported tag is used. Unknown tags and unsupported types,
+        including BCGA_CONFIG, leave destinations unchanged and add nothing
+        to the count.
+
+    NOTES
+        Boolean attributes require IPTR storage, not BOOL storage. The tag
+        list and output addresses are not retained. Do not modify or free
+        the description; its lifetime ends when the class is unloaded.
+
+        Queries do not retain returned objects or prevent binding teardown.
+        Serialize queries with release and keep the binding alive while
+        using its borrowed device, service or task pointers.
+
+    SEE ALSO
+        btcDoMethodA(), btcSetAttrsA()
+
+*****************************************************************************/
 AROS_LH3(LONG, btcGetAttrsA,
          AROS_LHA(ULONG, type, D0),
          AROS_LHA(APTR, btstruct, A0),
@@ -433,6 +486,26 @@ AROS_LH3(LONG, btcGetAttrsA,
 /* \\\ */
 
 /* /// "btcSetAttrsA()" */
+/*****************************************************************************
+    NAME
+        LONG btcSetAttrsA(
+
+    SYNOPSIS
+        ULONG type, APTR usbstruct, struct TagItem * tags)
+
+    FUNCTION
+        No attributes can be set through this entry point in bthid.class.
+
+    INPUTS
+        type, usbstruct, tags - Ignored. Pointer arguments may be NULL.
+
+    RESULT
+        Always zero. No attributes are changed.
+
+    SEE ALSO
+        btcGetAttrsA()
+
+*****************************************************************************/
 AROS_LH3(LONG, btcSetAttrsA,
          AROS_LHA(ULONG, type, D0),
          AROS_LHA(APTR, usbstruct, A0),
@@ -446,6 +519,78 @@ AROS_LH3(LONG, btcSetAttrsA,
 /* \\\ */
 
 /* /// "btcDoMethodA()" */
+/*****************************************************************************
+    NAME
+        SIPTR btcDoMethodA(
+
+    SYNOPSIS
+        ULONG methodid, IPTR * methoddata)
+
+    FUNCTION
+        Dispatch service-binding and configuration methods to bthid.class.
+
+    INPUTS
+        methodid - One of the methods below.
+        methoddata - IPTR array with the payload required by the method.
+            Cast object pointers to IPTR. For methods without a payload,
+            this argument may be NULL.
+
+        BCM_AttemptServiceBinding - methoddata[0] is a live BtService *.
+            Accept ATT HID (0x1812) or L2CAP HID (0x1124).
+            A match proceeds through BCM_ForceServiceBinding.
+        BCM_ForceServiceBinding - methoddata[0] is a live BtService *.
+            Skip the profile filter. Use the classic HID path for L2CAP
+            and the LE path otherwise. Reject a second HID binding to the
+            same device. Lowlevel input hooks may be installed even when
+            binding creation subsequently fails.
+            Return an opaque binding pointer cast to SIPTR after worker
+            initialization, or zero if binding cannot be established.
+        BCM_ReleaseServiceBinding - methoddata[0] is a live binding returned
+            by this class. Stop the configuration, control and input tasks,
+            wait for them
+            to exit and free the binding.
+            Return TRUE.
+        BCM_AttemptDeviceBinding, BCM_ForceDeviceBinding - Unsupported;
+            return zero without reading the payload.
+        BCM_DeviceDisconnected - Return TRUE without reading the payload.
+            Retain the binding; its worker handles failed channels and
+            reconnection.
+        BCM_OpenCfgWindow - Start the default-configuration editor. No
+        payload.
+        BCM_OpenBindingCfgWindow - methoddata[0] is a live binding from this
+            class. Start its configuration editor. Both opening methods
+            return TRUE if a task was spawned, FALSE if an editor already
+            exists or startup failed. TRUE does not guarantee an open window.
+        BCM_ConfigChangedEvent - Reload defaults and binding configurations,
+            skipping each configuration whose editor is active. No payload.
+            Return TRUE without reporting individual reload failures.
+            Reloading can wake the input task and start a control-window
+            task.
+        BCM_DOSAvailableEvent - Attempt to install lowlevel input hooks.
+            No payload. Return TRUE even if installation fails.
+
+    RESULT
+        Method-specific result described above. Unsupported methods return
+        zero, including explicit close-window methods.
+
+    NOTES
+        Binding creation and release run in task context and may wait without
+        an application-selected timeout. They use SIGB_SINGLE in the calling
+        task; do not use that signal concurrently for another operation.
+        Keep the class open and the service, device and endpoints alive for
+        the binding lifetime. Serialize binding operations and queries.
+        The payload array is borrowed only for the duration of the call.
+        Release bindings through this class, never with FreeVec().
+        After successful release, the binding pointer is invalid.
+
+    SEE ALSO
+        btcGetAttrsA()
+
+    BUGS
+        BCM_ReleaseServiceBinding returns TRUE even when bluetooth.library
+        cannot be opened and the binding has not been released.
+
+*****************************************************************************/
 AROS_LH2(SIPTR, btcDoMethodA,
          AROS_LHA(ULONG, methodid, D0),
          AROS_LHA(IPTR *, methoddata, A1),
@@ -750,6 +895,43 @@ UBYTE usbkeymap[256] =
 #undef  BluetoothBase
 #define BluetoothBase nhb->nhb_Base
 
+static void bCtrlOpened(struct BTHidBinding *nhb);
+static void bOpenControl(struct BTHidBinding *nhb);
+
+/* /// "bSendRead()" */
+/* (re)issue the input read on channel n, unless it is out already */
+static void bSendRead(struct BTHidBinding *nhb, UWORD n)
+{
+    if(!nhb->nhb_ReadOut[n])
+    {
+        btSendChannel(nhb->nhb_ReadCh[n], nhb->nhb_ReadBuf[n], nhb->nhb_ReadBufSize);
+        nhb->nhb_ReadOut[n] = TRUE;
+    }
+}
+/* \\\ */
+
+/* /// "bLinkGone()" */
+/* the error means the link is down or could not be had */
+static BOOL bLinkGone(LONG ioerr)
+{
+    return((ioerr == BTIOERR_NOTCONNECTED) || (ioerr == BTIOERR_DISCONNECTED) ||
+           (ioerr == BTIOERR_CONNFAILED) || (ioerr == BTIOERR_TIMEOUT));
+}
+/* \\\ */
+
+/* /// "bPauseMS()" */
+/* wait, but not past a Ctrl-C (left set for the task loop) */
+static void bPauseMS(struct BTHidBinding *nhb, ULONG ms)
+{
+    while(ms && !(SetSignal(0, 0) & SIGBREAKF_CTRL_C))
+    {
+        ULONG step = (ms > 250) ? 250 : ms;
+        btDelayMS(step);
+        ms -= step;
+    }
+}
+/* \\\ */
+
 /* /// "bSendReport()" */
 /* Delivers an output (type 2) or feature (type 3) report to the device.
    HOGP: written to the Report characteristic with that Report Reference
@@ -777,15 +959,35 @@ static void bSendReport(struct BTHidBinding *nhb, UWORD reportid, UBYTE type, UB
         }
         CopyMem(data, &pkt[plen], len);
         plen += len;
-        bep = btFindEndpoint(nhb->nhb_Service, NULL, BEA_PSM, (type == 2) ? 0x0013 : 0x0011, TAG_END);
-        if(bep && (ch = btAllocChannel(nhb->nhb_Device, nhb->nhb_TaskMsgPort, bep)))
+        if(type == 3)
         {
-            btSetAttrs(BGA_CHANNEL, ch, BCHA_AutoConnect, TRUE, TAG_END);
-            btChannelSetup(ch, BTPR_WRITE, 0, 0);
-            ioerr = btDoChannel(ch, pkt, plen);
-            btFreeChannel(ch);
+            /* on the held control channel: a channel of its own would close it */
+            if(nhb->nhb_CtrlCh)
+            {
+                if(nhb->nhb_CtrlBusy)
+                {
+                    ioerr = IOERR_UNITBUSY;     /* not open yet: SET_PROTOCOL is out */
+                } else {
+                    CopyMem(pkt, nhb->nhb_CtrlBuf, plen);
+                    if(!(ioerr = btDoChannel(nhb->nhb_CtrlCh, nhb->nhb_CtrlBuf, plen)))
+                    {
+                        bCtrlOpened(nhb);
+                    }
+                }
+            } else {
+                ioerr = BTIOERR_NOTSUPPORTED;
+            }
         } else {
-            ioerr = BTIOERR_NOTSUPPORTED;
+            bep = btFindEndpoint(nhb->nhb_Service, NULL, BEA_PSM, 0x0013, TAG_END);
+            if(bep && (ch = btAllocChannel(nhb->nhb_Device, nhb->nhb_TaskMsgPort, bep)))
+            {
+                btSetAttrs(BGA_CHANNEL, ch, BCHA_AutoConnect, TRUE, TAG_END);
+                btChannelSetup(ch, BTPR_WRITE, 0, 0);
+                ioerr = btDoChannel(ch, pkt, plen);
+                btFreeChannel(ch);
+            } else {
+                ioerr = BTIOERR_NOTSUPPORTED;
+            }
         }
     } else {
         struct BtEndpoint *bep = NULL;
@@ -816,6 +1018,117 @@ static void bSendReport(struct BTHidBinding *nhb, UWORD reportid, UBYTE type, UB
                        "Sending %s report %ld (%ld bytes) failed: %s (%ld).",
                        (type == 2) ? "output" : "feature", (ULONG) reportid, len,
                        btNumToStr(BNTS_IOERR, ioerr, "unknown"), ioerr);
+    }
+}
+/* \\\ */
+
+/* /// "bOpenControl()" */
+/* HIDP: the host opens the control channel (PSM 0x11) before the interrupt
+   channel, or the device refuses the latter. SET_PROTOCOL(Report) opens it;
+   holding the channel keeps it open. Not waited for: a page can take long,
+   so the input reads are held until the reply reaches the task loop. */
+static void bOpenControl(struct BTHidBinding *nhb)
+{
+    struct BtEndpoint *bep;
+
+    if(!nhb->nhb_CtrlCh)
+    {
+        bep = btFindEndpoint(nhb->nhb_Service, NULL, BEA_PSM, 0x0011, TAG_END);
+        if(!bep || !(nhb->nhb_CtrlCh = btAllocChannel(nhb->nhb_Device, nhb->nhb_TaskMsgPort, bep)))
+        {
+            return;
+        }
+        btSetAttrs(BGA_CHANNEL, nhb->nhb_CtrlCh, BCHA_AutoConnect, TRUE, TAG_END);
+        btChannelSetup(nhb->nhb_CtrlCh, BTPR_WRITE, 0, 0);
+        /* the reads never bring the link up themselves */
+        if((nhb->nhb_CtrlRdCh = btAllocChannel(nhb->nhb_Device, nhb->nhb_TaskMsgPort, bep)))
+        {
+            btSetAttrs(BGA_CHANNEL, nhb->nhb_CtrlRdCh, BCHA_AutoConnect, FALSE, TAG_END);
+            btChannelSetup(nhb->nhb_CtrlRdCh, BTPR_READ, 0, 0);
+        }
+    }
+    nhb->nhb_ReadsHeld = TRUE;      /* (one out already releases them) */
+    if(nhb->nhb_CtrlBusy)
+    {
+        return;
+    }
+    nhb->nhb_CtrlBuf[0] = 0x71;
+    btSendChannel(nhb->nhb_CtrlCh, nhb->nhb_CtrlBuf, 1);
+    nhb->nhb_CtrlBusy = TRUE;
+}
+/* \\\ */
+
+/* /// "bCtrlDone()" */
+/* SET_PROTOCOL is back (task loop). Until it went through the input reads
+   stay held, or the interrupt channel would be opened first: try again,
+   backing off when a live link refuses. */
+static void bCtrlDone(struct BTHidBinding *nhb)
+{
+    LONG ioerr = btGetChannelError(nhb->nhb_CtrlCh);
+    ULONG ms = 1000;
+
+    nhb->nhb_CtrlBusy = FALSE;
+    if(!ioerr)
+    {
+        nhb->nhb_CtrlRetryMS = 0;
+        bCtrlOpened(nhb);
+        return;
+    }
+    if(!bLinkGone(ioerr) && (ioerr != IOERR_ABORTED))
+    {
+        if(!nhb->nhb_CtrlRetryMS)
+        {
+            btAddErrorMsg(RETURN_WARN, (STRPTR) GM_UNIQUENAME(libname),
+                           "Opening the HID control channel failed: %s (%ld).",
+                           btNumToStr(BNTS_IOERR, ioerr, "unknown"), ioerr);
+        }
+        ms = nhb->nhb_CtrlRetryMS = nhb->nhb_CtrlRetryMS ?
+             ((nhb->nhb_CtrlRetryMS < 16000) ? nhb->nhb_CtrlRetryMS * 2 : 16000) : 1000;
+    }
+    bPauseMS(nhb, ms);
+    if(!(SetSignal(0, 0) & SIGBREAKF_CTRL_C))
+    {
+        bOpenControl(nhb);
+    }
+}
+/* \\\ */
+
+/* /// "bCtrlOpened()" */
+/* A write on the control channel went through, so the channel is open:
+   read its replies (HANDSHAKE) from now on, and let the input reads go. */
+static void bCtrlOpened(struct BTHidBinding *nhb)
+{
+    UWORD n;
+
+    if(nhb->nhb_CtrlRdCh && !nhb->nhb_CtrlReading)
+    {
+        btSendChannel(nhb->nhb_CtrlRdCh, nhb->nhb_CtrlRdBuf, sizeof(nhb->nhb_CtrlRdBuf));
+        nhb->nhb_CtrlReading = TRUE;
+    }
+    if(nhb->nhb_ReadsHeld)
+    {
+        nhb->nhb_ReadsHeld = FALSE;
+        for(n = 0; n < nhb->nhb_NumCh; n++)
+        {
+            bSendRead(nhb, n);
+        }
+    }
+}
+/* \\\ */
+
+/* /// "bCtrlRead()" */
+/* Something came on the control channel; nothing in it is needed, so a
+   long one is cut short too. The read stops with the link and starts again
+   with the next write. */
+static void bCtrlRead(struct BTHidBinding *nhb)
+{
+    LONG ioerr = btGetChannelError(nhb->nhb_CtrlRdCh);
+
+    nhb->nhb_CtrlReading = FALSE;
+    if((!ioerr || (ioerr == BTIOERR_OVERFLOW)) && !(SetSignal(0, 0) & SIGBREAKF_CTRL_C))
+    {
+        btSendChannel(nhb->nhb_CtrlRdCh, nhb->nhb_CtrlRdBuf, sizeof(nhb->nhb_CtrlRdBuf));
+        nhb->nhb_CtrlReading = TRUE;
     }
 }
 /* \\\ */
@@ -883,10 +1196,16 @@ static void bHandleReport(struct BTHidBinding *nhb, UWORD n)
         }
         nhb->nhb_LastErr = 0;
     }
-    else if((ioerr == IOERR_ABORTED) || (ioerr == BTIOERR_NOTCONNECTED) || (ioerr == BTIOERR_DISCONNECTED))
+    else if(nhb->nhb_Classic && bLinkGone(ioerr))
     {
-        /* link down (or dropped mid-read): the next read waits for the
-           device to come back (BCHA_AutoConnect), do not spin meanwhile */
+        /* link down, dropped mid-read or not to be had: the control
+           channel goes first again, and the reads wait for it */
+        bOpenControl(nhb);
+    }
+    else if((ioerr == IOERR_ABORTED) || bLinkGone(ioerr))
+    {
+        /* the next read waits for the device to come back
+           (BCHA_AutoConnect), do not spin meanwhile */
         btDelayMS(1000);
     } else {
         if(ioerr != nhb->nhb_LastErr)
@@ -897,10 +1216,15 @@ static void bHandleReport(struct BTHidBinding *nhb, UWORD n)
             nhb->nhb_LastErr = ioerr;
         }
         btDelayMS(250);
+        /* a re-paged device wants the control channel first again */
+        if(nhb->nhb_Classic && (ioerr == BTIOERR_REFUSED))
+        {
+            bOpenControl(nhb);
+        }
     }
-    if(!(SetSignal(0, 0) & SIGBREAKF_CTRL_C))
+    if(!(SetSignal(0, 0) & SIGBREAKF_CTRL_C) && !nhb->nhb_ReadsHeld)
     {
-        btSendChannel(ch, nhb->nhb_ReadBuf[n], nhb->nhb_ReadBufSize);
+        bSendRead(nhb, n);
     }
 }
 /* \\\ */
@@ -951,10 +1275,11 @@ AROS_UFH0(void, GM_UNIQUENAME(bHidTask))
         }
         nhb->nhb_ReloadCfg = FALSE;
         nhb->nhb_Running = TRUE;
-        /* the first read on every input report channel */
-        for(n = 0; n < nhb->nhb_NumCh; n++)
+        /* the first read on every input report channel, unless they wait
+           for the control channel (bCtrlDone()) */
+        for(n = 0; (n < nhb->nhb_NumCh) && !nhb->nhb_ReadsHeld; n++)
         {
-            btSendChannel(nhb->nhb_ReadCh[n], nhb->nhb_ReadBuf[n], nhb->nhb_ReadBufSize);
+            bSendRead(nhb, n);
         }
         do
         {
@@ -962,10 +1287,21 @@ AROS_UFH0(void, GM_UNIQUENAME(bHidTask))
             sigs = Wait(sigmask);
             while((ch = (APTR) GetMsg(nhb->nhb_TaskMsgPort)))
             {
+                if(ch == nhb->nhb_CtrlCh)
+                {
+                    bCtrlDone(nhb);
+                    continue;
+                }
+                if(ch == nhb->nhb_CtrlRdCh)
+                {
+                    bCtrlRead(nhb);
+                    continue;
+                }
                 for(n = 0; n < nhb->nhb_NumCh; n++)
                 {
                     if(ch == nhb->nhb_ReadCh[n])
                     {
+                        nhb->nhb_ReadOut[n] = FALSE;
                         bHandleReport(nhb, n);
                         break;
                     }
@@ -1078,6 +1414,7 @@ static BOOL bOpenReportChannels(struct BTHidBinding *nhb)
 
     if(nhb->nhb_Classic)
     {
+        bOpenControl(nhb);
         bep = btFindEndpoint(nhb->nhb_Service, NULL, BEA_PSM, 0x0013, TAG_END);
         if(bep && (nhb->nhb_ReadCh[0] = btAllocChannel(nhb->nhb_Device, nhb->nhb_TaskMsgPort, bep)))
         {
@@ -1152,8 +1489,12 @@ static void bCloseReportChannels(struct BTHidBinding *nhb)
     {
         if(nhb->nhb_ReadCh[n])
         {
-            btAbortChannel(nhb->nhb_ReadCh[n]);
-            btWaitChannel(nhb->nhb_ReadCh[n]);
+            if(nhb->nhb_ReadOut[n])
+            {
+                btAbortChannel(nhb->nhb_ReadCh[n]);
+                btWaitChannel(nhb->nhb_ReadCh[n]);
+                nhb->nhb_ReadOut[n] = FALSE;
+            }
             btFreeChannel(nhb->nhb_ReadCh[n]);
             nhb->nhb_ReadCh[n] = NULL;
         }
@@ -1161,6 +1502,28 @@ static void bCloseReportChannels(struct BTHidBinding *nhb)
         nhb->nhb_ReadBuf[n] = NULL;
     }
     nhb->nhb_NumCh = 0;
+    if(nhb->nhb_CtrlRdCh)
+    {
+        if(nhb->nhb_CtrlReading)
+        {
+            btAbortChannel(nhb->nhb_CtrlRdCh);
+            btWaitChannel(nhb->nhb_CtrlRdCh);
+            nhb->nhb_CtrlReading = FALSE;
+        }
+        btFreeChannel(nhb->nhb_CtrlRdCh);
+        nhb->nhb_CtrlRdCh = NULL;
+    }
+    if(nhb->nhb_CtrlCh)
+    {
+        if(nhb->nhb_CtrlBusy)
+        {
+            btAbortChannel(nhb->nhb_CtrlCh);
+            btWaitChannel(nhb->nhb_CtrlCh);
+            nhb->nhb_CtrlBusy = FALSE;
+        }
+        btFreeChannel(nhb->nhb_CtrlCh);
+        nhb->nhb_CtrlCh = NULL;
+    }
 }
 /* \\\ */
 
@@ -2446,11 +2809,13 @@ BOOL bParseReport(struct BTHidBinding *nhb, struct BtHidReport *nhr)
                         break;
 
                     default:
+                        /* A reserved Main item says nothing about the reports
+                           around it, so skip it, as Linux does. Some report
+                           maps carry one as padding (the Satechi R2 remote has
+                           a stray 00 between two collections). */
                         KPRINTF(1, ("Reserved_%02lx(%lx)\n", itag, data));
-                        btAddErrorMsg(RETURN_FAIL, (STRPTR) GM_UNIQUENAME(libname),
-                                       "HID Error at %04lx: Reserved_MAIN_%02lx(%lx)", reportpos, itag, data);
-                        bDebugReport(nhb, nhr);
-                        rptr = NULL;
+                        btAddErrorMsg(RETURN_WARN, (STRPTR) GM_UNIQUENAME(libname),
+                                       "HID report map: reserved Main item %02lx(%lx) at %04lx skipped.", itag, data, reportpos);
                         break;
                 }
                 /* Remove remaining usages */
@@ -3737,6 +4102,47 @@ BOOL bDetectDefaultAction(struct BTHidBinding *nhb,  struct BtHidItem *nhi, stru
                     break;
             }
             break;
+    }
+    if((uid>>16) == 0x0c)
+    {
+        /* consumer usages that have a key of their own here */
+        static const struct { UWORD usage; UBYTE rawkey; } keys[] =
+        {
+            { 0x0041, RAWKEY_RETURN },     /* Menu Pick */
+            { 0x0042, RAWKEY_UP },         /* Menu Up */
+            { 0x0043, RAWKEY_DOWN },       /* Menu Down */
+            { 0x0044, RAWKEY_LEFT },       /* Menu Left */
+            { 0x0045, RAWKEY_RIGHT },      /* Menu Right */
+            { 0x0046, RAWKEY_ESCAPE },     /* Menu Escape */
+            { 0x00b0, RAWKEY_CDTV_PLAY },  /* Play */
+            { 0x00b1, RAWKEY_CDTV_PLAY },  /* Pause */
+            { 0x00b3, RAWKEY_CDTV_FF },    /* Fast Forward */
+            { 0x00b4, RAWKEY_CDTV_REW },   /* Rewind */
+            { 0x00b5, RAWKEY_CDTV_NEXT },  /* Scan Next Track */
+            { 0x00b6, RAWKEY_CDTV_PREV },  /* Scan Previous Track */
+            { 0x00b7, RAWKEY_CDTV_STOP },  /* Stop */
+            { 0x00cd, RAWKEY_CDTV_PLAY },  /* Play/Pause */
+            { 0x0223, RAWKEY_HOME },       /* AC Home */
+            { 0x0224, RAWKEY_ESCAPE },     /* AC Back */
+        };
+        ULONG cnt;
+
+        for(cnt = 0; cnt < sizeof(keys)/sizeof(keys[0]); cnt++)
+        {
+            if(keys[cnt].usage == usageid)
+            {
+                if((nha = bAllocAction(nhb, lst, HUA_RAWKEY|HUA_DOWNEVENT)))
+                {
+                    nha->nha_RawKey = keys[cnt].rawkey;
+                }
+                if((nha = bAllocAction(nhb, lst, HUA_RAWKEY|HUA_UPEVENT)))
+                {
+                    nha->nha_RawKey = keys[cnt].rawkey|IECODE_UP_PREFIX;
+                }
+                /* the usbtops2map walk is skipped on purpose */
+                return(res);
+            }
+        }
     }
     while(utp->utp_UsageID && (utp->utp_UsageID <= uid))
     {
@@ -5852,7 +6258,8 @@ void bCheckReset(struct BTHidBinding *nhb)
                             while(node->ln_Succ)
                             {
                                 KPRINTF(20, ("Kicking %s\n", node->ln_Name));
-                                Cause((struct Interrupt *) node);
+                                AROS_INTC1(((struct Interrupt *) node)->is_Code,
+                                           ((struct Interrupt *) node)->is_Data);
                                 haskbh = TRUE;
                                 node = node->ln_Succ;
                             }

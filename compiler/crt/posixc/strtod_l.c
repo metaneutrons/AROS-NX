@@ -1,31 +1,59 @@
 /*
     Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
 
-    Posix function strtod_l().
+    POSIX.1-2008 function strtod_l().
 */
-#include <aros/debug.h>
 
-#include <ctype.h>
-#include <limits.h>
 #include <stdlib.h>
-#include <math.h>
-#include <locale.h>
 
-/* FIXME (interim): the locale argument is ignored because struct __locale
-   (compiler/crt/stdc/include/aros/types/locale_s.h) carries only ctype and
-   case tables and has no numeric data yet. These functions must be reworked
-   when locale objects gain numeric conventions (strtod() then consults the
-   current locale, strto*_l() the object passed in). The forward keeps
-   libc++ num_get working today. */
-double strtod_l(const char * restrict nptr, char ** restrict endptr, locale_t loc)
+#include "__strtofp_l.h"
+
+/*****************************************************************************
+
+    NAME */
+#include <stdlib.h>
+
+        double strtod_l(
+
+/*  SYNOPSIS */
+        const char * restrict nptr,
+        char ** restrict endptr,
+        locale_t loc)
+
+/*  FUNCTION
+        As strtod(), with the decimal point of the LC_NUMERIC category of
+        loc instead of the current locale's.
+
+    INPUTS
+        nptr   - the string
+        endptr - where to store a pointer to the first character not
+                 converted, or NULL
+        loc    - a locale from newlocale(), or LC_GLOBAL_LOCALE
+
+    RESULT
+        As strtod().
+
+    NOTES
+
+    EXAMPLE
+
+    BUGS
+        When the decimal point of loc differs from the current locale's,
+        only the first 511 characters of nptr are examined.
+
+    SEE ALSO
+        strtod(), newlocale()
+
+    INTERNALS
+
+******************************************************************************/
 {
-    /* Once-only notice: __sync test-and-set, so exactly one print even on
-       SMP builds (no data race: the flag is only touched atomically).
-       bug() is kprintf to the debug channel, never stdout/stderr, so
-       libc++ callers parsing their own output are unaffected. */
-    static int warned = 0;
-    if (__sync_lock_test_and_set(&warned, 1) == 0)
-        bug("strtod_l: locale argument ignored (struct __locale has no numeric data yet)\n");
-    (void)loc;
-    return strtod(nptr, endptr);
+    char buf[__POSIXC_FPBUFSIZE];
+    const char *s = __posixc_fpbuf(nptr, loc, buf, sizeof(buf));
+    char *end;
+    double v = strtod(s, &end);
+
+    if(endptr)
+        *endptr = (char *)nptr + (end - s);
+    return v;
 }

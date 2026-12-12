@@ -7,9 +7,12 @@ include $(SRCDIR)/config/aros.cfg
 #MM workbench-libs-lzma-library : xz-fetch workbench-libs-lzma-includes
 #MM- workbench-libs-lzma-includes : workbench-libs-lzma-includes-copy
 
-VERSION := 5.8.3
+VERSION := 5.8.4
+# tukaani.org only carries a redirect stub per release and 5.8.4 has none,
+# so the GitHub release the stubs point at is tried first.
 REPOSITORIES := \
     cache:// \
+    github://tukaani-project/xz/releases/download/v$(VERSION) \
     https://tukaani.org/xz
 ARCHBASE     := xz-$(VERSION)
 ARCHSUFFIX := "tar.gz"
@@ -41,7 +44,6 @@ endif
 %fetch mmake=xz-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/xz \
     location=$(PORTSSOURCEDIR) destination=$(PORTSDIR)/xz \
     archive_origins=$(REPOSITORIES) suffixes=$(ARCHSUFFIX) \
-    checksums="$(ARCHBASE).tar.gz=sha256:3d3a1b973af218114f4f889bbaa2f4c037deaae0c8e815eec381c3d546b974a0" \
     patches_specs=$(PATCHSPEC)
 
 %create_patch mmake=xz-create-patch \

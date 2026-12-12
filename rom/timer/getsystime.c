@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2011, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: GetSysTime() - Find out what time it is.
 */
@@ -51,17 +51,12 @@
 {
     AROS_LIBFUNC_INIT
 
-    struct timeval now;
-
     Disable();
 
-    /* Query the hardware, under the time lock on SMP */
-    timer_GetTimes(GetTimerBase(TimerBase), &now, NULL);
+    /* Query the hardware */
+    TimerClockRead(GetTimerBase(TimerBase), TRUE, dest, NULL);
 
     Enable();
-
-    dest->tv_secs  = now.tv_secs;
-    dest->tv_micro = now.tv_micro;
 
     AROS_LIBFUNC_EXIT
 } /* GetSysTime */

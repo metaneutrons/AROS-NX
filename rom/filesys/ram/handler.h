@@ -28,6 +28,7 @@ MA 02111-1307, USA.
 
 #include <dos/dos.h>
 #include <dos/dosextens.h>
+#include <dos/dos64.h>
 #include <dos/filehandler.h>
 #include <dos/notify.h>
 #include <dos/exall.h>
@@ -52,12 +53,19 @@ typedef LONG PINT;
 #endif                         
 #endif
 
-#ifndef MEM_BLOCKSHIFT
-#define MEM_BLOCKSHIFT ((sizeof(APTR) == 8) ? 4 : 3)
-#endif
+/* Preserve the handler's accounting unit: 8 bytes on 32-bit targets,
+   16 bytes on 64-bit targets. Use it for allocation and reporting too. */
+#define RAM_BLOCKSIZE (2 * sizeof(APTR))
+#define RAM_BLOCKMASK (RAM_BLOCKSIZE - 1)
 
 #define MIN(A, B) (((A) < (B))? (A): (B))
-#define MEMBLOCKS(A) ((((A) - 1) >> (MEM_BLOCKSHIFT)) + 1)
+
+/* Handle zero without underflow, while keeping the maximum input safe. */
+static inline UPINT MemBlocks(UPINT size)
+{
+   return size == 0 ? 0 : (size - 1) / RAM_BLOCKSIZE + 1;
+}
+
 #define HARDLINK(A)\
    ((struct Object *)\
    (((BYTE *)(A)) - (UPINT)&((struct Object *)NULL)->hard_link))
@@ -108,11 +116,11 @@ struct Object
    ULONG protection;
    ULONG owner;             /* uid<<16 | gid (multi-user), secOWNER_NOBODY if unowned */
    TEXT *comment;
+   TEXT *soft_link_target;
    struct MinNode hard_link;
    struct MinList notifications;
    struct Block start_block;   /* a zero-length block */
 };
-#define soft_link_target comment
 
 
 struct Opening
@@ -152,6 +160,7 @@ struct Handler
    ULONG max_block_size;
    BOOL locked;
    struct MinList notifications;
+   UPINT notification_count;
    struct MinList examinations;
    APTR clear_pool;
    APTR muddy_pool;

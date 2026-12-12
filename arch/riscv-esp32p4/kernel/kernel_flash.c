@@ -1,536 +1,239 @@
 /*
     Copyright (c) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: Reading flash from a kernel that is executing out of it.
-
-    The kickstart runs XIP: its .text and .rodata are mapped from the app
-    partition by the second stage bootloader and fetched through the cache.
-    To load anything from another partition it has to reach flash that is
-    not mapped, and there are two ways to do that.
-
-    The ROM's SPI flash driver is one. It talks to the controller directly,
-    so it needs the external memory cache off for the whole transfer, and
-    with the cache off PSRAM is unreachable too - both go through the same
-    L2 - so the destination has to be an internal SRAM staging buffer and
-    the transfer has to be chunked. It also needs the ROM's chip
-    descriptor, reached through a pointer at 0x4FF3FFE8 whose target may
-    sit in memory this port hands to exec.
-
-    The MMU is the other, and it is what this file does. One entry per
-    64 KB page makes the partition byte addressable in the flash window,
-    after which reading it is a load. The cache has to be off only for the
-    entry writes, which is a handful of register stores rather than a
-    megabyte of transfer, and the result is readable with the cache on and
-    at cache speed.
-
-    Two things it cannot do, both recorded here so they are not discovered
-    later. It cannot write, so flashing from the running system will need
-    the ROM path after all. And cache mapped flash stops at 16 MB in this
-    bootloader configuration: components/spi_flash/flash_mmap.c rejects any
-    range that so much as crosses 0x1000000 unless
-    CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH is set, which needs
-    IDF_EXPERIMENTAL_FEATURES and which this port's bootloader does not
-    set. The package partition is placed below that line deliberately; the
-    board's storage partition, at 0x1020000, is above it and will need the
-    ROM path when it becomes SYS:.
-
-    The flash MMU is a different register block from the PSRAM MMU this
-    port already programs, with a different entry layout. Reusing psram.h's
-    constants here would be wrong in three ways at once: wrong base, wrong
-    valid bit and one bit too few for the page number.
+    Desc: Read-only flash access before secondary-hart startup.
 */
 
 #include <inttypes.h>
+#include <string.h>
 
 #include <asm/cpu.h>
 
 #include "hardware.h"
 #include "kernel_intern.h"
 
-/*
- * components/soc/esp32p4/register/hw_ver1/soc/reg_base.h:52 and
- * spi_mem_c_reg.h:2630,2642. The PSRAM pair is +0x2000 from here, which is
- * how close these two are to being confused.
- */
-#define P4_MSPI_FLASH_BASE      0x5008C000UL
-#define P4_MMU_FLASH_CONTENT    (P4_MSPI_FLASH_BASE + 0x37C)
-#define P4_MMU_FLASH_INDEX      (P4_MSPI_FLASH_BASE + 0x380)
+#define FLASH_SIZE          (P4_BOARD_FLASH_MIB * 1024UL * 1024)
+#define PARTITION_ENCRYPTED (1UL << 0)
+#define PARTITION_OFFSET    0x8000UL
+#define PARTITION_SIZE      0xc00UL
+#define PARTITION_ENTRY     32UL
+#define FLASH_PAGE_SIZE     0x10000UL
+#define FLASH_XIP           0x40000000UL
+#define FLASH_SCRATCH       0x41000000UL
+#define FLASH_MMU_DATA      0x5008c37cUL
+#define FLASH_MMU_INDEX     0x5008c380UL
+#define FLASH_MMU_VALID     (1U << 12)
+#define FLASH_MMU_SENSITIVE (1U << 13)
 
-/*
- * ext_mem_defs.h:57-78. SOC_MMU_FLASH_VALID is BIT(12) where PSRAM's is
- * BIT(11), and there is no access bit: SOC_MMU_ACCESS_FLASH is zero, so
- * bit 10 here is the top bit of an eleven bit page number rather than a
- * target selector.
- */
-#define P4_MMU_FLASH_VALID      (1UL << 12)
-#define P4_MMU_FLASH_SENSITIVE  (1UL << 13)
-#define P4_MMU_FLASH_PAGE_MASK  0x7FFUL
+#define ROM_WRITEBACK_ALL   0x4fc00414UL
+#define ROM_SUSPEND_L2      0x4fc00508UL
+#define ROM_RESUME_L2       0x4fc0050cUL
+#define L1_DATA             (1U << 4)
+#define L2_CACHE            (1U << 5)
+#define MHCR                0x7c1
+#define PREDICTORS          ((1UL << 4) | (1UL << 5) | (1UL << 12))
+/* ESP32-P4 pre-v3 ROM ABI, shared with the board profiles in board.mk. */
+#define ROM_MD5_INIT        0x4fc005ecUL
+#define ROM_MD5_UPDATE      0x4fc005f0UL
+#define ROM_MD5_FINAL       0x4fc005f4UL
+#define ROM_SHA_ENABLE      0x4fc00614UL
+#define ROM_SHA_DISABLE     0x4fc00618UL
+#define ROM_SHA_INIT        0x4fc00620UL
+#define ROM_SHA_UPDATE      0x4fc0062cUL
+#define ROM_SHA_FINISH      0x4fc00630UL
+#define ROM_SHA2_256        2
 
-#define P4_MMU_ENTRY_COUNT      1024UL
-#define P4_MMU_PAGE_SIZE        0x10000UL
-#define P4_MMU_PAGE_SHIFT       16
-#define P4_MMU_VADDR_MASK       0x3FFFFFFUL     /* 1024 pages of 64 KB */
-
-/* ext_mem_defs.h:22-23 and :31. Instruction and data share the window. */
-#define P4_FLASH_WINDOW_LOW     0x40000000UL
-#define P4_FLASH_WINDOW_HIGH    0x44000000UL
-
-/* The line beyond which a mapped range is refused, see the file comment */
-#define P4_FLASH_MMAP_LIMIT     0x1000000UL
-
-/*
- * Where this file maps what it reads. Entry 256 of 1024, chosen to be far
- * from both the image's own mapping at the bottom and the boot partition
- * page the bootloader leaves at the top. krnP4FlashSurvey() is what
- * establishes that it is free; it is called first for that reason.
- */
-#define P4_FLASH_SCRATCH_VADDR  0x41000000UL
-
-#define P4_PARTTABLE_OFFSET     P4_BOARD_PARTITION_OFFSET
-#define P4_PARTTABLE_SIZE       0xC00UL
-#define P4_PARTTABLE_ENTRIES    (P4_PARTTABLE_SIZE / 32)
-
-#define P4_PART_MAGIC           0x50AA
-#define P4_PART_MD5_MAGIC       0xEBEB
-#define P4_PART_TERMINATOR      0xFFFF
-
-#define P4_FLASH_SIZE           P4_BOARD_FLASH_BYTES /* board profile */
-
-static unsigned long flash_scratch_paddr = ~0UL;
-static unsigned long flash_scratch_pages;
-
-__attribute__((always_inline)) static inline void mmu_wr(unsigned long entry, uint32_t val)
+struct RomMD5Context
 {
-    *(volatile uint32_t *)P4_MMU_FLASH_INDEX = (uint32_t)entry;
-    *(volatile uint32_t *)P4_MMU_FLASH_CONTENT = val;
-}
+    uint32_t state[4];
+    uint32_t bits[2];
+    uint8_t input[64];
+};
 
-__attribute__((always_inline)) static inline uint32_t mmu_rd(unsigned long entry)
+struct RomSHAContext
 {
-    *(volatile uint32_t *)P4_MMU_FLASH_INDEX = (uint32_t)entry;
-    return *(volatile uint32_t *)P4_MMU_FLASH_CONTENT;
-}
+    _Bool start;
+    _Bool in_hardware;
+    int type;
+    uint32_t state[16];
+    uint8_t buffer[128];
+    uint32_t total_bits[4];
+};
 
-__attribute__((always_inline)) static inline unsigned long mmu_entry_of(unsigned long vaddr)
+int krnP4BSPSHA256Matches(const void *data, unsigned long size,
+                         const unsigned char expected[32])
 {
-    return (vaddr & P4_MMU_VADDR_MASK) >> P4_MMU_PAGE_SHIFT;
-}
+    struct RomSHAContext ctx;
+    _Alignas(4) unsigned char digest[32];
+    int status;
 
-/*
- * Write the entries for a range. P4_SRAMCODE, and the only thing in this
- * file that is: it runs with the cache suspended, so every instruction it
- * executes and every byte it reads has to be somewhere other than the
- * window it is changing. Nothing in it prints, divides or copies a struct,
- * for the same reason.
- *
- * Reading entries needs none of this. ESP-IDF's own paddr-to-vaddr lookup
- * (esp_mm/esp_mmu_map.c:820) reads them under nothing but a mutex, because
- * selecting an entry with the index register does not change any mapping.
- */
-/* Set when the other hart did not park for a window */
-P4_SRAMDATA static volatile int flash_park_failed;
-
-P4_SRAMCODE static void flash_map_entries(unsigned long entry,
-                                          unsigned long page,
-                                          unsigned long pages,
-                                          unsigned long release,
-                                          unsigned long flags)
-{
-    unsigned long status = csr_read(mstatus);
-    unsigned long token;
-    unsigned long i;
-
-    /*
-     * The timer is already live when the partition table is mapped. An
-     * interrupt taken after L2 has been suspended would fetch the trap
-     * entry and dispatcher from flash and stop before it could report why.
-     * Preserve rather than assume the caller's interrupt state: this path
-     * will later also be used after exec is running.
-     */
-    csr_clear(mstatus, MSTATUS_MIE);
-    /* The other hart waits in SRAM meanwhile, or the window stays shut */
-    if (!krnP4ParkOthers())
+    ((void (*)(void))ROM_SHA_ENABLE)();
+    status = ((int (*)(struct RomSHAContext *, int))ROM_SHA_INIT)(&ctx, ROM_SHA2_256);
+    if (status == 0)
     {
-        flash_park_failed = 1;
-        if (status & MSTATUS_MIE)
-            csr_set(mstatus, MSTATUS_MIE);
-        return;
+        ((void (*)(struct RomSHAContext *, const void *, uint32_t, _Bool))ROM_SHA_UPDATE)
+            (&ctx, data, size, 0);
+        status = ((int (*)(struct RomSHAContext *, unsigned char *))ROM_SHA_FINISH)(&ctx, digest);
     }
-    token = krnP4CacheOff();
+    ((void (*)(void))ROM_SHA_DISABLE)();
+    return status == 0 && memcmp(digest, expected, sizeof(digest)) == 0;
+}
 
-    /* Whatever the scratch window held before, in the same window, so the
-       cache is suspended once rather than twice */
-    for (i = 0; i < release; i++)
-        mmu_wr(entry + i, 0);
 
-    for (i = 0; i < pages; i++)
-        mmu_wr(entry + i, (uint32_t)(((page + i) & P4_MMU_FLASH_PAGE_MASK) |
-                                     flags));
+static uint32_t read_entry(unsigned long page)
+{
+    p4_w32(FLASH_MMU_INDEX, page);
+    return p4_r32(FLASH_MMU_DATA);
+}
 
-    krnP4CacheOn(token);
-    krnP4UnparkOthers();
+/* This window is used only by the boot hart. The stack and instructions
+ * used while the cache is suspended must both be in internal SRAM. */
+P4_SRAMCODE static void map_page(unsigned long page, uint32_t flags)
+{
+    unsigned long irq = csr_read(mstatus);
+    unsigned long predictor;
+    uint32_t autoload;
 
-    if (status & MSTATUS_MIE)
+    csr_clear(mstatus, MSTATUS_MIE);
+    asm volatile("csrr %0, %1" : "=r"(predictor) : "i"(MHCR) : "memory");
+    asm volatile("csrc %0, %1" :: "i"(MHCR), "r"(PREDICTORS) : "memory");
+    ((int (*)(uint32_t))ROM_WRITEBACK_ALL)(L1_DATA);
+    ((int (*)(uint32_t))ROM_WRITEBACK_ALL)(L1_DATA);
+    autoload = ((uint32_t (*)(void))ROM_SUSPEND_L2)();
+    p4_w32(FLASH_MMU_INDEX, (FLASH_SCRATCH - FLASH_XIP) / FLASH_PAGE_SIZE);
+    p4_w32(FLASH_MMU_DATA, flags | (uint32_t)page);
+    ((void (*)(uint32_t))ROM_RESUME_L2)(autoload & 1);
+    ((int (*)(uint32_t, uint32_t, uint32_t))P4_ROM_CACHE_INVALIDATE_ADDR)
+        (L1_DATA | L2_CACHE, FLASH_SCRATCH, FLASH_PAGE_SIZE);
+    asm volatile("csrs %0, %1" :: "i"(MHCR), "r"(predictor & PREDICTORS) : "memory");
+    if (irq & MSTATUS_MIE)
         csr_set(mstatus, MSTATUS_MIE);
 }
 
-/*
- * Mirror the encryption-sensitive flag from a mapping the bootloader made.
- * The running XIP image guarantees that at least one valid flash entry
- * exists, and its flag says whether the cache decrypts mapped reads on this
- * board. Reading the eFuse a second way would add a silicon-revision-specific
- * dependency for information the live MMU already states unambiguously.
- */
-static unsigned long flash_mapping_flags(void)
+static int flash_boot_copy(unsigned long offset, void *target, unsigned long size,
+                           int sensitive)
 {
-    unsigned long i;
+    static unsigned long mapped = ~0UL;
+    static uint32_t mapped_flags;
+    const unsigned long slot = (FLASH_SCRATCH - FLASH_XIP) / FLASH_PAGE_SIZE;
+    uint32_t flags;
+    unsigned char *dest = target;
 
-    for (i = 0; i < P4_MMU_ENTRY_COUNT; i++)
+    if (!target || offset >= FLASH_SIZE || size > FLASH_SIZE - offset ||
+        (__atomic_load_n(&__p4_harts_online, __ATOMIC_ACQUIRE) & ~1UL))
+        return 0;
+    flags = read_entry(0);
+    if (!(flags & FLASH_MMU_VALID) ||
+        (mapped == ~0UL && read_entry(slot) & FLASH_MMU_VALID))
+        return 0;
+    flags &= FLASH_MMU_VALID | (sensitive ? FLASH_MMU_SENSITIVE : 0);
+
+    while (size)
     {
-        uint32_t v = mmu_rd(i);
+        unsigned long page = offset / FLASH_PAGE_SIZE;
+        unsigned long within = offset % FLASH_PAGE_SIZE;
+        unsigned long count = FLASH_PAGE_SIZE - within;
 
-        if (v & P4_MMU_FLASH_VALID)
-            return P4_MMU_FLASH_VALID | (v & P4_MMU_FLASH_SENSITIVE);
-    }
-
-    return P4_MMU_FLASH_VALID;
-}
-
-/*
- * Report every valid entry in the flash MMU, changing nothing.
- *
- * This is the first thing in this port to touch the flash controller's
- * register block at all, and what it prints is the map the bootloader left
- * behind: which pages of flash are reachable, at which addresses, and
- * therefore which entries are free for anything else. Deriving that from
- * the bootloader's source would be reasoning; reading it back is not.
- */
-void krnP4FlashSurvey(void)
-{
-    unsigned long i;
-    unsigned long valid = 0;
-
-    krnP4PutStr("[flash] mmu   ");
-
-    for (i = 0; i < P4_MMU_ENTRY_COUNT; i++)
-    {
-        uint32_t v = mmu_rd(i);
-
-        if (!(v & P4_MMU_FLASH_VALID))
-            continue;
-
-        if (valid)
-            krnP4PutStr(", ");
-
-        krnP4PutStr("e");
-        krnP4PutDec((uint32_t)i);
-        krnP4PutStr(" -> page ");
-        krnP4PutDec((uint32_t)(v & P4_MMU_FLASH_PAGE_MASK));
-        valid++;
-    }
-
-    if (!valid)
-        krnP4PutStr("no valid entries, which cannot be true while this "
-                    "code is executing");
-
-    krnP4PutStr("\n");
-}
-
-/*
- * Make a flash range readable at P4_FLASH_SCRATCH_VADDR.
- *
- * Returns the address the range starts at, or NULL. The range is rounded
- * out to whole 64 KB pages because that is the only granularity the MMU
- * has, so the caller gets back an address inside the first page rather
- * than at its start.
- */
-void *krnP4FlashMap(unsigned long paddr, unsigned long len)
-{
-    unsigned long page;
-    unsigned long last;
-    unsigned long pages;
-    unsigned long entry = mmu_entry_of(P4_FLASH_SCRATCH_VADDR);
-    unsigned long i;
-
-    /* Subtraction form, so an untrusted length cannot wrap the addition. */
-    if (!len || paddr >= P4_FLASH_SIZE || len > P4_FLASH_SIZE - paddr)
-        return NULL;
-
-    /*
-     * The 16 MB ceiling. Refusing here rather than creating an entry that
-     * looks valid while the bootloader's 24-bit flash-address setup cannot
-     * service it reliably.
-     */
-    if (paddr >= P4_FLASH_MMAP_LIMIT ||
-        len > P4_FLASH_MMAP_LIMIT - paddr)
-    {
-        krnP4PutStr("[flash] range crosses the 16 MB cache mapping limit\n");
-        return NULL;
-    }
-
-    page = paddr >> P4_MMU_PAGE_SHIFT;
-    last = (paddr + len - 1) >> P4_MMU_PAGE_SHIFT;
-    pages = last - page + 1;
-
-    if (P4_FLASH_SCRATCH_VADDR + pages * P4_MMU_PAGE_SIZE > P4_FLASH_WINDOW_HIGH)
-        return NULL;
-
-    /*
-     * Never write over a mapping that is already in use - the image's own
-     * code is behind one of them. Entries this function mapped last time
-     * are not in use, and are released rather than refused.
-     */
-    for (i = flash_scratch_pages; i < pages; i++)
-    {
-        if (mmu_rd(entry + i) & P4_MMU_FLASH_VALID)
+        if (count > size)
+            count = size;
+        if (mapped != page || mapped_flags != flags)
         {
-            krnP4PutStr("[flash] scratch entry ");
-            krnP4PutDec((uint32_t)(entry + i));
-            krnP4PutStr(" is already mapped\n");
-            return NULL;
+            map_page(page, flags);
+            mapped = page;
+            mapped_flags = flags;
         }
+        memcpy(dest, (const void *)(FLASH_SCRATCH + within), count);
+        dest += count;
+        offset += count;
+        size -= count;
     }
-
-    flash_map_entries(entry, page, pages, flash_scratch_pages,
-                      flash_mapping_flags());
-    if (flash_park_failed)
-    {
-        flash_park_failed = 0;
-        krnP4PutStr("[flash] the other hart did not park; not mapped\n");
-        return NULL;
-    }
-    {
-        static ULONG reported;
-
-        /* The first few windows the other hart waited out, as evidence */
-        if (__p4_parks != reported && __p4_parks <= 3)
-        {
-            reported = __p4_parks;
-            krnP4PutStr("[flash] the other hart waited out window ");
-            krnP4PutDec(reported);
-            krnP4PutStr("\n");
-        }
-    }
-    flash_scratch_pages = pages;
-
-    /*
-     * The range means something different now than whatever the cache last
-     * held for it, so it has to be invalidated before the first read. This
-     * is the data side of the same call the ELF loader needs for the
-     * instruction side.
-     */
-    krnP4CacheSyncData((void *)P4_FLASH_SCRATCH_VADDR, pages * P4_MMU_PAGE_SIZE);
-
-    flash_scratch_paddr = page << P4_MMU_PAGE_SHIFT;
-
-    return (void *)(P4_FLASH_SCRATCH_VADDR + (paddr - flash_scratch_paddr));
+    return 1;
 }
 
-/*
- * The one scratch window is shared by every reader, so mapping and copying
- * are one step that no other hart or task may interleave with: the lock
- * holds interrupts masked on this hart and keeps the other out. A reader
- * that mapped the window and then lost it to the other hart's mapping
- * would copy from somebody else's range. The copy is bounded by the
- * caller's piece size (FLASHDISK_CHUNK). The boot-time callers of
- * krnP4FlashMap() run before the second hart exists and need no lock.
- */
-P4_SRAMDATA static volatile ULONG flash_lock;
-
-int krnP4FlashCopy(unsigned long paddr, void *dest, unsigned long len)
+int krnP4FlashBootCopy(unsigned long offset, void *target, unsigned long size)
 {
-    unsigned long state = krnP4LockTake(&flash_lock);
-    const unsigned char *src = krnP4FlashMap(paddr, len);
-
-    if (src != NULL)
-    {
-        unsigned long n;
-
-        if ((((unsigned long)src | (unsigned long)dest | len) & 3) == 0)
-        {
-            const volatile uint32_t *s32 = (const volatile uint32_t *)src;
-            uint32_t *d32 = dest;
-
-            for (n = 0; n < len / 4; n++)
-                d32[n] = s32[n];
-        }
-        else
-        {
-            unsigned char *d = dest;
-
-            for (n = 0; n < len; n++)
-                d[n] = src[n];
-        }
-    }
-    krnP4LockRelease(&flash_lock, state);
-    return src != NULL;
+    return flash_boot_copy(offset, target, size, 0);
 }
 
-static inline uint16_t rd16(const unsigned char *p)
+/* Partition tables follow the encryption state of the boot image.
+ * The factory BSP partition itself must be unencrypted. */
+static int read_partition_entry(unsigned long pos, unsigned char entry[PARTITION_ENTRY])
 {
-    return (uint16_t)(p[0] | (p[1] << 8));
+    return flash_boot_copy(PARTITION_OFFSET + pos, entry, PARTITION_ENTRY, 1);
 }
 
-static inline uint32_t rd32(const unsigned char *p)
+static uint32_t read_le32(const unsigned char *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* A partition label is 16 bytes, NUL padded rather than NUL terminated */
-static int label_match(const unsigned char *label, const char *want)
+int krnP4BSPPartition(unsigned long *offset, unsigned long *size)
 {
-    int i;
-
-    for (i = 0; i < 16; i++)
-    {
-        if (want[i] != (char)label[i])
-            return 0;
-        if (!want[i])
-            return 1;
-    }
-
-    return want[16] == 0;
-}
-
-static void put_label(const unsigned char *p)
-{
-    int i;
-
-    for (i = 0; i < 16 && p[i]; i++)
-        krnP4PutC((char)p[i]);
-    for (; i < 16; i++)
-        krnP4PutC(' ');
-}
-
-/*
- * Walk the partition table and report it, optionally resolving one entry.
- *
- * The format is a run of 32 byte records at flash offset 0x8000: magic
- * 0x50AA is a partition, 0xEBEB is the MD5 marker that ends the run, and
- * magic 0xFFFF with type and subtype 0xFF is the terminator the bootloader
- * accepts at any index above the first. Anything else means the table is
- * not a table, and that is treated as fatal rather than skipped: a
- * mis-parse here would resolve the package to an arbitrary flash offset.
- *
- * The MD5 is deliberately not verified. The ROM's MD5 entry points move
- * between silicon revisions - 0x4FC005EC in the base ROM linker script
- * against 0x4FC005E0 in the ECO5 one - so hardcoding them would tie this
- * port to pre-ECO5 parts for a check against a corruption mode the build
- * already prevents. The magics and the terminator are checked instead.
- *
- * Returns 1 when a wanted partition was found, 0 when the table parsed but
- * held no such entry, and -1 when the table did not parse.
- */
-int krnP4PartitionScan(unsigned char want_type, const char *want_label,
-                       unsigned long *out_off, unsigned long *out_size,
-                       int report)
-{
-    const unsigned char *tbl;
-    unsigned long i;
+    static const char label[16] = "arosbsp";
+    static const unsigned char md5_tag[16] = {
+        0xeb, 0xeb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    };
+    _Alignas(4) unsigned char entry[PARTITION_ENTRY];
+    _Alignas(4) unsigned char digest[16];
+    struct RomMD5Context md5;
+    unsigned long pos;
     int found = 0;
+    int has_md5 = 0;
 
-    tbl = krnP4FlashMap(P4_PARTTABLE_OFFSET, P4_PARTTABLE_SIZE);
-    if (!tbl)
+    ((void (*)(struct RomMD5Context *))ROM_MD5_INIT)(&md5);
+
+    for (pos = 0; pos < PARTITION_SIZE; pos += PARTITION_ENTRY)
     {
-        krnP4PutStr("[flash] could not map the partition table\n");
-        return -1;
-    }
+        unsigned long start, bytes;
 
-    for (i = 0; i < P4_PARTTABLE_ENTRIES; i++)
-    {
-        const unsigned char *e = tbl + i * 32;
-        uint16_t magic = rd16(e);
-        unsigned long off, size;
-        int match;
-
-        if (magic == P4_PART_MD5_MAGIC)
-            break;
-
-        if (magic == P4_PART_TERMINATOR && e[2] == 0xFF && e[3] == 0xFF)
+        if (!read_partition_entry(pos, entry))
+            return -1;
+        if (entry[0] == 0xff && entry[1] == 0xff)
         {
-            if (i == 0)
+            for (unsigned int i = 2; i < sizeof(entry); i++)
+                if (entry[i] != 0xff)
+                    return -1;
+            return pos && (!has_md5 || pos > PARTITION_ENTRY) ? found : -1;
+        }
+        if (has_md5)
+            return -1;
+        if (memcmp(entry, md5_tag, sizeof(md5_tag)) == 0)
+        {
+            ((void (*)(unsigned char *, struct RomMD5Context *))ROM_MD5_FINAL)(digest, &md5);
+            if (memcmp(digest, entry + sizeof(md5_tag), sizeof(digest)) != 0)
             {
-                krnP4PutStr("[flash] the partition table is empty\n");
+                krnP4PutStr("[bsp] Partition table MD5 mismatch\n");
                 return -1;
             }
-            break;
+            has_md5 = 1;
+            continue;
         }
-
-        if (magic != P4_PART_MAGIC)
-        {
-            krnP4PutStr("[flash] entry ");
-            krnP4PutDec((uint32_t)i);
-            krnP4PutStr(" has magic ");
-            krnP4PutHex32(magic);
-            krnP4PutStr(", not a partition table\n");
+        if (entry[0] != 0xaa || entry[1] != 0x50)
             return -1;
-        }
+        ((void (*)(struct RomMD5Context *, const void *, uint32_t))ROM_MD5_UPDATE)
+            (&md5, entry, sizeof(entry));
 
-        off = rd32(e + 4);
-        size = rd32(e + 8);
-
-        if (!size || off >= P4_FLASH_SIZE || size > P4_FLASH_SIZE - off)
-        {
-            krnP4PutStr("[flash] entry ");
-            krnP4PutDec((uint32_t)i);
-            krnP4PutStr(" does not fit the chip\n");
+        start = read_le32(entry + 4);
+        bytes = read_le32(entry + 8);
+        if (!bytes || start >= FLASH_SIZE || bytes > FLASH_SIZE - start)
             return -1;
-        }
-
-        match = (e[2] == want_type) && want_label &&
-                label_match(e + 12, want_label);
-
-        if (report)
+        if (entry[2] == 0x40 && entry[3] == 0 &&
+            memcmp(entry + 12, label, sizeof(label)) == 0)
         {
-            krnP4PutStr("[flash] part  ");
-            put_label(e + 12);
-            krnP4PutStr(" type ");
-            krnP4PutHex32(e[2]);
-            krnP4PutStr(" sub ");
-            krnP4PutHex32(e[3]);
-            krnP4PutStr(" at ");
-            krnP4PutHex32((uint32_t)off);
-            krnP4PutStr(" size ");
-            krnP4PutHex32((uint32_t)size);
-            if (match)
-                krnP4PutStr("  <- wanted");
-            krnP4PutStr("\n");
-        }
-
-        if (match && !found)
-        {
-            if (out_off)
-                *out_off = off;
-            if (out_size)
-                *out_size = size;
+            if (found || start < PARTITION_OFFSET + 0x1000 ||
+                (start & 0xfff) || (bytes & 0xfff))
+                return -1;
+            if (read_le32(entry + 28) & PARTITION_ENCRYPTED)
+            {
+                krnP4PutStr("[bsp] Encrypted BSP partitions are unsupported\n");
+                return -1;
+            }
+            *offset = start;
+            *size = bytes;
             found = 1;
         }
     }
-
-    return found;
-}
-
-/* Only the first instruction mapping identifies the running app. OTA metadata
- * states a requested boot, not which image the bootloader actually loaded
- * after a fallback. No read modifies an MMU entry here. Boot-time only, before
- * the other hart can contend for the index register. */
-int krnP4ABLayout(struct P4ABLayout *layout)
-{
-#if defined(P4_FLASH_LAYOUT_AB) && P4_FLASH_LAYOUT_AB == 1
-    uint32_t entry = mmu_rd(mmu_entry_of(P4_FLASH_WINDOW_LOW));
-    const unsigned char *table;
-    if (!(entry & P4_MMU_FLASH_VALID)) return P4_AB_LAYOUT_WRONG_SLOT;
-    table = krnP4FlashMap(P4_PARTTABLE_OFFSET, P4_PARTTABLE_SIZE);
-    if (!table) return P4_AB_LAYOUT_BAD_TABLE;
-    return p4_ab_layout_resolve(table, P4_PARTTABLE_SIZE,
-        P4_PARTTABLE_OFFSET, P4_FLASH_SIZE,
-        P4_FLASH_SIZE < P4_FLASH_MMAP_LIMIT ? P4_FLASH_SIZE : P4_FLASH_MMAP_LIMIT,
-        (entry & P4_MMU_FLASH_PAGE_MASK) << P4_MMU_PAGE_SHIFT,
-        P4_BOARD_KERNEL_SLOT_BYTES, P4_FLASHDISK_PKG_LIMIT,
-        P4_FLASHDISK_SIZE, layout);
-#else
-    (void)layout;
-    return P4_AB_LAYOUT_MISSING;
-#endif
+    return -1;
 }

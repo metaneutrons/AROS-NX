@@ -24,10 +24,13 @@
         struct KernelBase *, KernelBase, 50, Kernel)
 
 /*  FUNCTION
+        Report whether a spinlock is locked.
 
     INPUTS
+        lock - Pointer to the spinlock to inspect.
 
     RESULT
+        Nonzero if the spinlock is locked; zero if it is unlocked.
 
     NOTES
 
@@ -43,8 +46,7 @@
 {
     AROS_LIBFUNC_INIT
 
-    /* The implementation of this function is architecture-specific */
-    return 0;
+    return (lock->lock != SPINLOCK_UNLOCKED) ? 1 : 0;
 
     AROS_LIBFUNC_EXIT
 }

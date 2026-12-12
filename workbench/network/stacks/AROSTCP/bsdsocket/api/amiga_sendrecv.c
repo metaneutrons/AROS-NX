@@ -77,7 +77,7 @@ LONG __send(LONG s, caddr_t buf, LONG len, LONG flags, struct SocketBase *libPtr
     aiov.iov_base = buf;
     aiov.iov_len = len;
 
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = sendit(libPtr, s, &msg, flags, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -126,7 +126,7 @@ LONG __sendto(LONG s, caddr_t buf, LONG len, LONG flags, caddr_t to, LONG tolen,
             aiov.iov_base = buf;
             aiov.iov_len = len;
 
-            ObtainSyscallSemaphore(libPtr);
+            ObtainSyscallSemaphoreShared(libPtr);
             error = sendit(libPtr, s, &msg, flags, &retval);
             ReleaseSyscallSemaphore(libPtr);
 #ifdef ENABLE_TTCP_SHUTUP
@@ -168,7 +168,7 @@ AROS_LH3(LONG, sendmsg,
 
     CHECK_TASK();
     DSYSCALLS(log(LOG_DEBUG, "sendmsg(%ld, msghdr, 0x%08lx) called", (long)s, (u_long)flags);)
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = sendit(libPtr, s, msg_p, flags, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -255,7 +255,7 @@ LONG __recv(LONG s, caddr_t buf, LONG len, LONG flags, struct SocketBase *libPtr
     aiov.iov_base = buf;
     aiov.iov_len = len;
 
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = recvit(libPtr, s, &msg, flags, NULL, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -311,7 +311,7 @@ AROS_LH6(LONG, recvfrom,
     aiov.iov_base = buf;
     aiov.iov_len = len;
 
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = recvit(libPtr, s, &msg, flags, fromlenaddr, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -335,7 +335,7 @@ AROS_LH3(LONG, recvmsg,
 
     CHECK_TASK();
     DSYSCALLS(log(LOG_DEBUG, "recvmsg(%ld, msghdr, 0x%08lx) called", (long)s, (u_long)flags);)
-    ObtainSyscallSemaphore(libPtr);
+    ObtainSyscallSemaphoreShared(libPtr);
     error = recvit(libPtr, s, msg_p, flags, NULL, &retval);
     ReleaseSyscallSemaphore(libPtr);
 
@@ -399,20 +399,34 @@ static LONG recvit(struct SocketBase *p,
             *namelenp = len;
     }
     if(mp->msg_control) {
-        len = mp->msg_controllen;
-        if(len <= 0 || control == 0)
-            len = 0;
-        else {
-            if(len >= control->m_len)
-                len = control->m_len;
-            /*      else
-            	flags |= MSG_CTRUNC;  no syscall ever does something w/ mp->flags */
+        /*
+         * Every control message the protocol attached, one per mbuf, each
+         * padded to CMSG_SPACE() so the next starts aligned; what does not
+         * fit in the caller's buffer is cut off and reported with MSG_CTRUNC
+         * (4.4BSD-Lite2 recvit()).
+         */
+        struct mbuf *cm = control;
+        caddr_t ctlbuf = (caddr_t)mp->msg_control;
+        long room = (long)mp->msg_controllen;
 
-            aligned_bcopy(mtod(control, caddr_t),
-                          (caddr_t)mp->msg_control, (unsigned)len);
+        while(cm && room > 0) {
+            long tocopy = cm->m_len;
+
+            if(tocopy > room) {
+                tocopy = room;
+                flags |= MSG_CTRUNC;
+            }
+            aligned_bcopy(mtod(cm, caddr_t), ctlbuf, (unsigned)tocopy);
+            ctlbuf += tocopy;
+            room -= tocopy;
+            cm = cm->m_next;
         }
-        mp->msg_controllen = len;
-    }
+        if(cm)
+            flags |= MSG_CTRUNC;
+        mp->msg_controllen = ctlbuf - (caddr_t)mp->msg_control;
+    } else if(control)
+        flags |= MSG_CTRUNC;
+    mp->msg_flags = flags;
 out:
     if(from)
         m_freem(from);

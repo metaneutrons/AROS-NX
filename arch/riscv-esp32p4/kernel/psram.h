@@ -427,18 +427,6 @@ struct p4_rom_spi_cmd
     uint32_t dummy_bitlen;
 };
 
-/*
- * always_inline, not merely inline. These are called from P4_SRAMCODE
- * functions, and at -Os the compiler is entitled to emit one out-of-line
- * copy of a static inline and call it from everywhere - which it does, and
- * that copy lands in .flash.text. Any such call inside a window where the
- * flash cache is off would hang with no output. Nothing in the PSRAM path
- * turns the flash cache off today, so this was latent rather than broken;
- * kernel_flash.c does turn it off, and the promise P4_SRAMCODE makes has
- * to actually hold before something relies on it.
- */
-
-
 int krnPSRAMMPLLUp(void);
 /*
  * Why the MPLL did not come up.  The bus not answering and the calibration not

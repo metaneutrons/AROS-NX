@@ -18,7 +18,6 @@
 
 #include "intelgma_hidd.h"
 #include "intelG45_regs.h"
-#include "compositing.h"
 
 static uint32_t min(uint32_t a, uint32_t b)
 {
@@ -203,6 +202,11 @@ AROS_UFH3(void, Enumerator,
     IPTR ProductID;
     IPTR VendorID;
     IPTR RevisionID;
+
+    /* Only the first card is driven. Without this a second one would be
+       claimed and then forgotten, leaving it owned by nobody. */
+    if (sd->PCIDevice != NULL)
+        return;
 
     /* Get the Device's ProductID */
     OOP_GetAttr(pciDevice, aHidd_PCIDevice_ProductID, &ProductID);
@@ -521,10 +525,6 @@ int G45_Init(struct g45staticdata *sd)
                     sd->mid_CopyLUTMemBox16 = OOP_GetMethodID((STRPTR)CLID_Hidd_BitMap, moHidd_BitMap_CopyLUTMemBox16);
                     sd->mid_CopyLUTMemBox32 = OOP_GetMethodID((STRPTR)CLID_Hidd_BitMap, moHidd_BitMap_CopyLUTMemBox32);
                     sd->mid_GetImage    = OOP_GetMethodID((STRPTR)CLID_Hidd_BitMap, moHidd_BitMap_GetImage);
-
-                    sd->mid_BitMapPositionChanged        = OOP_GetMethodID((STRPTR)IID_Hidd_Compositor, moHidd_Compositor_BitMapPositionChanged);
-                    sd->mid_BitMapRectChanged            = OOP_GetMethodID((STRPTR)IID_Hidd_Compositor, moHidd_Compositor_BitMapRectChanged);
-                    sd->mid_ValidateBitMapPositionChange = OOP_GetMethodID((STRPTR)IID_Hidd_Compositor, moHidd_Compositor_ValidateBitMapPositionChange);
 
                     return TRUE;
                 }

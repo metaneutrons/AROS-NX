@@ -5,27 +5,19 @@
 include $(SRCDIR)/config/aros.cfg
 include $(SRCDIR)/$(CURDIR)/make.opt
 
-# The mirror serves the canonical archive below, so scripts/fetch.sh can
-# verify it without normalizing; Gitiles remains the upstream origin. A new
-# ZLIB_CHROMIUM_REVISION needs a new mirror release.
-REPOSITORIES := \
-    https://github.com/metaneutrons/AROS-NX/releases/download/source-chromium-zlib-da752eb2 \
-    https://chromium.googlesource.com/chromium/src/+archive/$(ZLIB_CHROMIUM_REVISION)/third_party
-ZLIB_ARCHIVE_CACHE := $(PORTSSOURCEDIR)/chromium-$(ZLIB_CHROMIUM_REVISION)
-# Gitiles tar metadata is not byte-stable. The checksum below binds the final
-# canonical tar-gzip cache payload, not the raw HTTP response.
+REPOSITORIES :=  \
+    cache:// \
+    https://chromium.googlesource.com/chromium/src/+archive/lkgr/third_party
 ARCHSUFFIX := "tar.gz"
-PATCHSPEC := $(ARCHBASE)-aros.diff::-f,-p1
+PATCHSPEC := $(ARCHBASE)-aros.diff:$(ARCHBASE):-f,-p1
 
-%fetch mmake=zlib-fetch archive=$(ARCHBASE) \
-    location=$(ZLIB_ARCHIVE_CACHE) base=$(ZLIB_PORT_ROOT) destination=$(ZLIB_PORT_ROOT) archive_origins=$(REPOSITORIES) suffixes=$(ARCHSUFFIX) \
-    normalization=canonical-tar-gzip-v1 normalized_size=3261973 \
-    checksums="zlib.tar.gz=sha256:3d56d66841a3380102abc6883fac7f756658417a9e6bc64af32a25aa57c3aeb6" \
+%fetch mmake=zlib-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/zlib \
+    location=$(PORTSSOURCEDIR) base=$(PORTSDIR)/zlib destination=$(PORTSDIR)/zlib/zlib archive_origins=$(REPOSITORIES) suffixes=$(ARCHSUFFIX) \
     patches_specs=$(PATCHSPEC)
 
 %create_patch mmake=zlib-create-patch \
     archive=$(ARCHBASE) suffixes=$(ARCHSUFFIX) \
-    srcdir=. base=$(ZLIB_PORT_ROOT) destination=$(ZLIB_PORT_ROOT)
+    srcdir=zlib base=$(PORTSDIR)/zlib destination=$(PORTSDIR)/zlib/zlib 
 
 #MM- ports-includes : \
 #MM     workbench-libs-z-includes-copy \
@@ -151,7 +143,7 @@ USER_LDFLAGS += -lpthread
 # N.B: z.static is compiled without the posix wrappers, so that it looks for the default function
 # symbol names (e.g. lseek)
 
-USER_CPPFLAGS := $(LIBZ_CPPFLAGS) -DNDEBUG
+USER_CPPFLAGS := $(LIBZ_CPPFLAGS) -DNO_STRERROR -DNDEBUG
 
 %build_linklib mmake=linklibs-z-static libname=z.static \
     files="$(addprefix $(ARCHSRCDIR)/,$(FILES))" \
@@ -164,11 +156,78 @@ USER_CPPFLAGS := $(LIBZ_CPPFLAGS) -DNDEBUG
 # NO_GZIP removes the crc32 references from deflate/inflate, so crc32.o's
 # ~7KB of tables and code never get pulled in - which m68k kickstart images
 # cannot afford (and their link scripts reject the DYNAMIC_CRC_TABLE bss).
-USER_CPPFLAGS := $(LIBZ_CPPFLAGS) -DNDEBUG -DNO_GZIP
+USER_CPPFLAGS := $(LIBZ_CPPFLAGS) -DNO_STRERROR -DNDEBUG -DNO_GZIP
+
+LIBZ_NOGZIP_FILES := $(addprefix $(ARCHSRCDIR)/,$(FILES))
+
+# Kickstart builds take inflate.c through inflate_nogzip.c, which leaves out
+# the inflate entry points that compress()/uncompress() consumers never reach
+# (inflateSync(), inflateCopy(), the dictionary and gzip header functions...).
+# Only this link library is built that way: z1.library and z.static above
+# always carry the complete inflate.c.
+ifneq ($(ROM_OPTIMIZATION_CFLAGS),)
+ifneq ($(filter inflate,$(FILES)),)
+LIBZ_NOGZIP_FILES := $(addprefix $(ARCHSRCDIR)/,$(filter-out inflate,$(FILES))) inflate_nogzip
+endif
+endif
 
 %build_linklib mmake=linklibs-z-nogzip-static libname=z-nogzip.static \
-    files="$(addprefix $(ARCHSRCDIR)/,$(FILES))" \
+    files="$(LIBZ_NOGZIP_FILES)" \
     objdir=$(GENDIR)/$(CURDIR)/static-nogzip
+
+#MM- linklibs: linklibs-minizip-static
+#MM linklibs-minizip-static : zlib-fetch
+
+# minizip is the zip reader zlib carries in contrib/. Other systems package it
+# as a library of its own with a minizip.pc, and ports look for it that way,
+# so build it from the sources already unpacked here rather than fetching a
+# second copy. iowin32.c is left out: it is the Windows file backend.
+
+MINIZIP_FILES := ioapi unzip zip
+
+USER_CPPFLAGS := $(LIBZ_CPPFLAGS) -DNO_STRERROR -DNDEBUG
+USER_INCLUDES := -I$(ARCHSRCDIR) -I$(ARCHSRCDIR)/contrib/minizip
+
+%build_linklib mmake=linklibs-minizip-static libname=minizip \
+    files="$(addprefix $(ARCHSRCDIR)/contrib/minizip/,$(MINIZIP_FILES))" \
+    objdir=$(GENDIR)/$(CURDIR)/minizip
+
+#MM- ports-includes : workbench-libs-minizip-includes-copy
+#MM workbench-libs-minizip-includes-copy : zlib-fetch
+
+# ints.h comes with them: ioapi.h includes it unconditionally. mz64conf.h and
+# bzlib.h are only reached with HAVE_MINIZIP64_CONF_H or HAVE_BZIP2 set.
+MINIZIP_HEADERS := ioapi.h unzip.h zip.h crypt.h ints.h
+
+#MM
+workbench-libs-minizip-includes-copy : $(addprefix $(AROS_INCLUDES)/minizip/,$(MINIZIP_HEADERS))
+
+$(AROS_INCLUDES)/minizip:
+	%mkdir_q dir=$@
+
+$(AROS_INCLUDES)/minizip/%.h : $(ARCHSRCDIR)/contrib/minizip/%.h | $(AROS_INCLUDES)/minizip
+	@$(CP) $< $@
+
+#MM- ports-includes : workbench-libs-minizip-pkgc
+#MM workbench-libs-minizip-pkgc : zlib-fetch
+
+#MM
+workbench-libs-minizip-pkgc : $(AROS_LIB)/pkgconfig/minizip.pc
+
+# minizip ships no .pc of its own in zlib's contrib, so write one.
+$(AROS_LIB)/pkgconfig/minizip.pc :
+	@$(IF) $(TEST) ! -d $(AROS_LIB)/pkgconfig ; then $(MKDIR) $(AROS_LIB)/pkgconfig ; else $(NOP) ; fi
+	@$(ECHO) "prefix=/Developer" > $@
+	@$(ECHO) "exec_prefix=\$${prefix}" >> $@
+	@$(ECHO) "libdir=\$${exec_prefix}/lib" >> $@
+	@$(ECHO) "includedir=\$${prefix}/include" >> $@
+	@$(ECHO) "" >> $@
+	@$(ECHO) "Name: minizip" >> $@
+	@$(ECHO) "Description: zip reader and writer from zlib's contrib" >> $@
+	@$(ECHO) "Version: 1.3.1" >> $@
+	@$(ECHO) "Requires: zlib" >> $@
+	@$(ECHO) "Libs: -L\$${libdir} -lminizip" >> $@
+	@$(ECHO) "Cflags: -I\$${includedir} -I\$${includedir}/minizip" >> $@
 
 INCLUDE_FILES := zlib.h chromeconf.h
 %copy_includes mmake=workbench-libs-z-includes-copy dir=$(ARCHSRCDIR)
@@ -191,7 +250,7 @@ $(AROS_LIB)/pkgconfig/zlib.pc : $(ARCHSRCDIR)/zlib.pc.cmakein
 	@$(SED) -e 's|@CMAKE_INSTALL_PREFIX@|/Developer|g' \
 	    -e 's|@INSTALL_LIB_DIR@|$${prefix}/lib|g' \
 	    -e 's|@INSTALL_INC_DIR@|$${prefix}/include|g' \
-	    -e 's|@VERSION@|1.3.2|g' \
+	    -e 's|@VERSION@|1.3.1|g' \
 	    -e 's|^exec_prefix=.*|exec_prefix=$${prefix}|' \
 	    $< > $@
 

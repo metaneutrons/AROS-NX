@@ -6,18 +6,32 @@ GLTESTFILES 	    := \
         glsimplerendering \
         glgetprocaddress \
         glclear \
+        glsharecontext \
+        gldrawable \
+        glcurrentcontext \
         glcustomscreen \
         gltri \
-        gltexfbo
+        gltexfbo \
+        glscanout \
+        glnewbuffers \
+        glwater
 
 EXEDIR      := $(AROS_TESTS)/graphics/gl
 
 #MM- test : test-gl
 
-#MM test-gl : includes linklibs workbench-libs-gl-includes
+#MM test-gl : includes linklibs workbench-libs-gl-includes workbench-libs-gallium-includes
 
 %build_progs mmake=test-gl \
     targetdir=$(EXEDIR) \
     files="$(GLTESTFILES)" uselibs="GL"
+
+#MM- test-gl : test-gl-egl
+
+#MM test-gl-egl : includes linklibs workbench-libs-gl-includes workbench-libs-egl
+
+%build_progs mmake=test-gl-egl \
+    targetdir=$(EXEDIR) \
+    files="eglsurfaces eglwindow" uselibs="EGL GL"
 
 %common

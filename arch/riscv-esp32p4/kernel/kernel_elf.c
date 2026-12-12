@@ -10,6 +10,8 @@
 */
 
 #include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include <exec/types.h>
 #define ELF_32BIT
@@ -186,7 +188,8 @@ static int validate_elf(struct elfheader *eh, IPTR size, const char *name)
         eh->ident[EI_DATA] != ELFDATA2LSB ||
         eh->ident[EI_VERSION] != EV_CURRENT ||
         eh->type != ET_REL || eh->machine != EM_RISCV ||
-        eh->ehsize != sizeof(*eh) ||
+        eh->version != EV_CURRENT || eh->ehsize != sizeof(*eh) ||
+        eh->shoff < sizeof(*eh) ||
         eh->shentsize != sizeof(struct sheader) || !eh->shnum ||
         eh->shstrndx >= eh->shnum || (eh->shoff & 3) ||
         !range_ok(size, eh->shoff, (IPTR)eh->shnum * eh->shentsize))
@@ -207,8 +210,27 @@ static int validate_elf(struct elfheader *eh, IPTR size, const char *name)
             goto bad;
         if (sh->addralign && (sh->addralign & (sh->addralign - 1)))
             goto bad;
-        if (sh->type != SHT_NOBITS && !range_ok(size, sh->offset, sh->size))
-            goto bad;
+        if (sh->type != SHT_NOBITS && sh->size)
+        {
+            IPTR table_end = eh->shoff + (IPTR)eh->shnum * eh->shentsize;
+            unsigned int j;
+
+            if (!range_ok(size, sh->offset, sh->size) ||
+                sh->offset < sizeof(*eh) ||
+                (sh->offset < table_end && eh->shoff < sh->offset + sh->size))
+                goto bad;
+
+            /* The loader updates symbols and relocation records in place. */
+            for (j = 0; j < i; j++)
+            {
+                struct sheader *other = shdr(eh, j);
+
+                if (other->type != SHT_NOBITS && other->size &&
+                    sh->offset < other->offset + other->size &&
+                    other->offset < sh->offset + sh->size)
+                    goto bad;
+            }
+        }
 
         if (sh->type == SHT_RELA)
         {
@@ -272,121 +294,142 @@ bad:
 }
 
 /*
- * Delete COUNT bytes from a placed section and update the same metadata GNU
- * ld updates in _bfd_riscv_relax_delete_bytes(): relocation offsets, symbol
- * values and the size of a symbol that spans the removed alignment padding.
+ * Once an alignment relocation is handled, its scratch entry records
+ * the deleted interval in original section coordinates and the total
+ * removed up to the end of that interval.
  */
-static int delete_section_bytes(struct elfheader *eh, unsigned int sec,
-                                IPTR at, IPTR count)
+struct AlignCut
 {
-    struct sheader *target = shdr(eh, sec);
-    UBYTE *contents = (UBYTE *)(IPTR)target->addr;
-    IPTR oldsize = target->size;
+    struct rela *rel;
+    IPTR start, end, removed;
+};
+
+static int compare_alignment(const void *left, const void *right)
+{
+    const struct AlignCut *a = left, *b = right;
+
+    return (a->rel->offset > b->rel->offset) - (a->rel->offset < b->rel->offset);
+}
+
+static IPTR relaxed_offset(const struct AlignCut *cuts, IPTR count, IPTR offset)
+{
+    IPTR first = 0, last = count;
+
+    while (first < last)
+    {
+        IPTR mid = first + (last - first) / 2;
+
+        if (cuts[mid].start < offset)
+            first = mid + 1;
+        else
+            last = mid;
+    }
+
+    if (first)
+    {
+        const struct AlignCut *cut = &cuts[first - 1];
+        IPTR remaining = offset < cut->end ? cut->end - offset : 0;
+
+        return offset - (cut->removed - remaining);
+    }
+    return offset;
+}
+
+static void relocate_alignment_metadata(struct elfheader *eh, unsigned int sec,
+                                        IPTR size, const struct AlignCut *cuts,
+                                        IPTR count)
+{
     unsigned int i;
-    IPTR n;
-
-    if (!count)
-        return 1;
-    if (!range_ok(oldsize, at, count))
-        return 0;
-
-    for (n = at; n + count < oldsize; n++)
-        contents[n] = contents[n + count];
-    zero_bytes(contents + oldsize - count, count);
 
     for (i = 0; i < eh->shnum; i++)
     {
         struct sheader *sh = shdr(eh, i);
+        IPTR j;
 
         if (sh->type == SHT_RELA && sh->info == sec)
         {
             struct rela *rel = (struct rela *)((UBYTE *)eh + sh->offset);
-            IPTR rels = sh->size / sizeof(*rel);
-            IPTR j;
 
-            for (j = 0; j < rels; j++)
-            {
-                if (rel[j].offset > at && rel[j].offset < oldsize)
-                    rel[j].offset -= count;
-            }
+            for (j = 0; j < sh->size / sizeof(*rel); j++)
+                if (rel[j].offset <= size)
+                    rel[j].offset = relaxed_offset(cuts, count, rel[j].offset);
         }
         else if (sh->type == SHT_SYMTAB)
         {
             struct symbol *sym = (struct symbol *)((UBYTE *)eh + sh->offset);
-            IPTR symbols = sh->size / sizeof(*sym);
-            IPTR j;
 
-            for (j = 0; j < symbols; j++)
+            for (j = 0; j < sh->size / sizeof(*sym); j++)
             {
                 IPTR value = sym[j].value;
-                IPTR symsize = sym[j].size;
 
                 if (sym[j].shindex != sec)
                     continue;
-                if (value > at && value <= oldsize)
-                    sym[j].value = value - count;
-                else if (value <= at && symsize > at - value &&
-                         symsize <= oldsize - value)
-                    sym[j].size = symsize - count;
+                sym[j].value = relaxed_offset(cuts, count, value);
+                if (sym[j].size <= size - value)
+                    sym[j].size = relaxed_offset(cuts, count, value + sym[j].size)
+                                - sym[j].value;
             }
         }
     }
-
-    target->size = oldsize - count;
-    return 1;
 }
 
 /*
- * R_RISCV_ALIGN reserves ADDEND bytes of maximum padding.  Its required
- * alignment is the first power of two greater than ADDEND; only the prefix
- * needed at the section's final address remains and the excess bytes are
- * deleted.  Leaving all NOPs in place, as the original loader did, shifts
- * every later symbol by two bytes in real rv32 AROS modules.
+ * R_RISCV_ALIGN reserves ADDEND bytes of maximum padding. Its required
+ * alignment is the first power of two greater than ADDEND. Keep the NOPs
+ * needed at the final address and compact the section once, from low
+ * addresses to high. The sorted scratch table is reused for each section
+ * and is never published in the module's resident range.
  */
 static int relax_alignments(struct elfheader *eh, unsigned int sec,
                             const char *name)
 {
     struct sheader *target = shdr(eh, sec);
+    UBYTE *contents = (UBYTE *)(IPTR)target->addr;
+    const IPTR size = target->size;
+    const IPTR mask = _Alignof(struct AlignCut) - 1;
+    const IPTR scratch = (alloc_ptr + mask) & ~mask;
+    const IPTR capacity = scratch >= alloc_ptr && scratch <= alloc_end
+                        ? (alloc_end - scratch) / sizeof(struct AlignCut) : 0;
+    struct AlignCut *cuts = (struct AlignCut *)scratch;
+    IPTR count = 0, cut_count = 0, src = 0, dst = 0, j;
+    unsigned int i;
 
-    for (;;)
+    for (i = 0; i < eh->shnum; i++)
     {
-        struct rela *best = NULL;
-        IPTR bestoff = ~(IPTR)0;
-        unsigned int i;
-        IPTR maxpad, alignment, needed, delete_at, count, pos;
-        UBYTE *contents;
+        struct sheader *sh = shdr(eh, i);
+        struct rela *rel;
 
-        for (i = 0; i < eh->shnum; i++)
+        if (sh->type != SHT_RELA || sh->info != sec)
+            continue;
+        rel = (struct rela *)((UBYTE *)eh + sh->offset);
+        for (j = 0; j < sh->size / sizeof(*rel); j++)
         {
-            struct sheader *sh = shdr(eh, i);
-            struct rela *rel;
-            IPTR rels, j;
-
-            if (sh->type != SHT_RELA || sh->info != sec)
+            if (ELF_R_TYPE(rel[j].info) != R_RISCV_ALIGN)
                 continue;
-            rel = (struct rela *)((UBYTE *)eh + sh->offset);
-            rels = sh->size / sizeof(*rel);
-            for (j = 0; j < rels; j++)
+            if (count == capacity)
             {
-                if (ELF_R_TYPE(rel[j].info) == R_RISCV_ALIGN &&
-                    rel[j].offset < bestoff)
-                {
-                    best = &rel[j];
-                    bestoff = rel[j].offset;
-                }
+                krnP4PutStr("[elf] no scratch space for R_RISCV_ALIGN in ");
+                krnP4PutStr(name);
+                krnP4PutStr("\n");
+                return 0;
             }
+            cuts[count++].rel = &rel[j];
         }
+    }
+    if (!count)
+        return 1;
 
-        if (!best)
-            return 1;
-        if (ELF_R_SYM(best->info) != 0 || best->addend < 0)
+    qsort(cuts, count, sizeof(*cuts), compare_alignment);
+    for (j = 0; j < count; j++)
+    {
+        struct rela *rel = cuts[j].rel;
+        IPTR offset = rel->offset, maxpad = (IPTR)rel->addend;
+        IPTR alignment = 1, needed, pos, prefix;
+
+        if (ELF_R_SYM(rel->info) != 0 || rel->addend < 0 ||
+            offset < src || !range_ok(size, offset, maxpad) || (maxpad & 1))
             goto bad;
 
-        maxpad = (IPTR)best->addend;
-        if (!range_ok(target->size, best->offset, maxpad) || (maxpad & 1))
-            goto bad;
-
-        alignment = 1;
         while (alignment <= maxpad)
         {
             if (alignment > ((IPTR)1 << 30))
@@ -394,23 +437,39 @@ static int relax_alignments(struct elfheader *eh, unsigned int sec,
             alignment <<= 1;
         }
 
-        needed = (-(target->addr + best->offset)) & (alignment - 1);
+        prefix = offset - src;
+        needed = (-(target->addr + dst + prefix)) & (alignment - 1);
         if (needed > maxpad || (needed & 1))
             goto bad;
 
-        contents = (UBYTE *)(IPTR)target->addr;
+        if (dst != src)
+            memmove(contents + dst, contents + src, prefix);
+        dst += prefix;
         for (pos = 0; pos + 4 <= needed; pos += 4)
-            wr32le(contents + best->offset + pos, 0x00000013UL);
+            wr32le(contents + dst + pos, 0x00000013UL);
         if (pos < needed)
-            wr16le(contents + best->offset + pos, 0x0001);
+            wr16le(contents + dst + pos, 0x0001);
+        dst += needed;
+        src = offset + maxpad;
+        rel->info = ELF_R_INFO(0, R_RISCV_NONE);
 
-        /* Mark it handled before offsets are adjusted by the deletion. */
-        best->info = ELF_R_INFO(0, R_RISCV_NONE);
-        delete_at = best->offset + needed;
-        count = maxpad - needed;
-        if (!delete_section_bytes(eh, sec, delete_at, count))
-            goto bad;
+        if (maxpad != needed)
+        {
+            cuts[cut_count].start = offset + needed;
+            cuts[cut_count].end = src;
+            cuts[cut_count].removed = src - dst;
+            cut_count++;
+        }
     }
+    if (cut_count)
+    {
+        memmove(contents + dst, contents + src, size - src);
+        dst += size - src;
+        zero_bytes(contents + dst, size - dst);
+        relocate_alignment_metadata(eh, sec, size, cuts, cut_count);
+        target->size = dst;
+    }
+    return 1;
 
 bad:
     krnP4PutStr("[elf] invalid R_RISCV_ALIGN in ");
@@ -890,7 +949,7 @@ int krnLoadPackage(void *pkg, IPTR pkgsize, IPTR memlow, IPTR memhigh,
             krnP4PutStr("[elf] FAILED to load ");
             krnP4PutStr(name);
             krnP4PutStr("\n");
-            return 0;
+            goto failed;
         }
 
         krnP4PutStr(" .text @ ");
@@ -903,7 +962,7 @@ int krnLoadPackage(void *pkg, IPTR pkgsize, IPTR memlow, IPTR memhigh,
             unsigned int s;
 
             if (!mi)
-                return 0;
+                goto failed;
 
             for (s = 0; s < eh->shnum; s++)
             {
@@ -928,7 +987,7 @@ int krnLoadPackage(void *pkg, IPTR pkgsize, IPTR memlow, IPTR memhigh,
         modules++;
     }
 
-    if (pos != total)
+    if (pos != total || !modules)
         goto malformed_package;
 
     *lo = loaded_lo;
@@ -938,5 +997,8 @@ int krnLoadPackage(void *pkg, IPTR pkgsize, IPTR memlow, IPTR memhigh,
 
 malformed_package:
     krnP4PutStr("[elf] malformed package entry\n");
+failed:
+    __ks_debuginfo = NULL;
+    mod_chain_tail = NULL;
     return 0;
 }

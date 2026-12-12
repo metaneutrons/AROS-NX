@@ -11,7 +11,9 @@
  * ====================================================
  */
 
-/* $FreeBSD: src/lib/msun/src/k_log.h,v 1.2 2011/10/15 05:23:28 das Exp $ */
+#ifndef lint
+static char rcsid[] = "$FreeBSD: src/lib/msun/src/k_log.h,v 1.2 2011/10/15 05:23:28 das Exp $");
+#endif
 
 /*
  * k_log1p(f):

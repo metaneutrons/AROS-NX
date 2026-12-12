@@ -16,7 +16,6 @@
 
 #define P4I2C_PORTS     2
 #define P4I2C_NO_PAD    0xFF
-#define P4I2C_MAX_GPIO  54
 
 /*
  * One controller.  Bus objects for it share this: the lock makes their
@@ -30,8 +29,8 @@ struct p4i2c_ctrl
     struct SignalSemaphore  lock;
     struct P4I2CPort        hw;
     UBYTE                   sda, scl;   /* pads of the live objects */
+    BOOL                    routed;    /* pins remain assigned after use */
     ULONG                   users;      /* live bus objects */
-    ULONG                   hz;         /* rate hw is programmed for */
     char                    name[8];
 };
 
@@ -48,7 +47,7 @@ struct p4i2c_staticdata
 
     OOP_Class           *busClass;
 
-    struct SignalSemaphore  objLock;    /* guards users/sda/scl */
+    struct SignalSemaphore  objLock;    /* guards routing and shared clock/reset writes */
     struct p4i2c_ctrl    ctrl[P4I2C_PORTS];
 };
 
@@ -83,7 +82,7 @@ struct p4i2c_busdata
 #define UtilityBase             (PSD(cl)->utilityBase)
 #define OOPBase                 (PSD(cl)->OOPBase)
 
-/* p4i2c_time.c: FALSE when the platform timer this build needs is absent. */
+/* Called under objLock before the first transfer. */
 BOOL p4i2c_TimePrepare(void);
 
 #endif /* P4I2C_INTERN_H */

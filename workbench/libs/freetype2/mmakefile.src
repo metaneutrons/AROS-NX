@@ -8,7 +8,7 @@ include $(SRCDIR)/config/aros.cfg
 #MM workbench-libs-freetype-module : freetype2-fetch
 
 FT2NAME         := freetype
-FT2VERS         := 2.14.3
+FT2VERS         := 2.15.0
 ARCHBASE        := $(FT2NAME)-$(FT2VERS)
 
 FT2SRCDIR       := $(PORTSDIR)/$(FT2NAME)2/$(ARCHBASE)
@@ -17,19 +17,14 @@ FT2AROSBUILDDIR := $(FT2SRCDIR)/builds/aros/src
 PATCHSPEC       := $(ARCHBASE)-aros.diff:$(ARCHBASE):-p1
 REPOSITORIES    :=  \
     cache:// \
-    https://download-mirror.savannah.gnu.org/releases/freetype
-FT2_SUFFIXES    := tar.xz tar.gz
-FT2_CHECKSUMS   := \
-    $(ARCHBASE).tar.xz=sha256:36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f \
-    $(ARCHBASE).tar.gz=sha256:e61b31ab26358b946e767ed7eb7f4bb2e507da1cfefeb7a8861ace7fd5c899a1
+    https://download.savannah.gnu.org/releases/freetype
 
 %fetch mmake=freetype2-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/$(FT2NAME)2 \
-    location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="$(FT2_SUFFIXES)" \
-    checksums="$(FT2_CHECKSUMS)" \
+    location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.xz tar.gz" \
     patches_specs=$(PATCHSPEC)
 
 %create_patch mmake=freetype2-create-patch \
-    archive=$(ARCHBASE) suffixes="$(FT2_SUFFIXES)" \
+    archive=$(ARCHBASE) suffixes="tar.xz tar.gz" \
     destination=$(PORTSDIR)/$(FT2NAME)2
 
 FT2AUXFILES := \
@@ -48,6 +43,7 @@ FT2RASTFILES := \
 
 FT2FONTFILES := \
     cff/cff \
+    hvf/hvf \
     sfnt/sfnt \
     truetype/truetype \
     type1/type1 \
@@ -132,11 +128,37 @@ FT2FILES := $(addprefix $(FT2AROSBUILDDIR)/,$(FT2BASEARCHFILES)) $(addprefix $(F
 #MM
 workbench-libs-freetype-pkgconfig : $(AROS_LIB)/pkgconfig/freetype2.pc
 
-$(AROS_LIB)/pkgconfig/freetype2.pc : $(FT2SRCDIR)/builds/unix/freetype2.in
+#
+# NB: freetype2.pc must carry the LIBTOOL version, not the release
+# version: that is what upstream's freetype2.pc publishes and what
+# consumers compare against (cairo wants >= 23.0.17, our own
+# fontconfig.pc wants >= 21.0.15). Publishing $(FT2VERS) made every
+# such test fail, and meson ports then silently built a bundled
+# freetype instead. Read it from the source, as upstream's configure
+# does, so it stays right across version bumps.
+#
+# This mmakefile is a prerequisite on purpose. The version is produced by
+# the recipe rather than copied from a file, so without it a tree that
+# already had a freetype2.pc keeps the one it has - freetype2.in comes
+# from the tarball and is always older than the generated file, so make
+# never re-runs a corrected recipe. That is how trees built before the
+# libtool version was published kept failing cairo's fontconfig test.
+#
+$(AROS_LIB)/pkgconfig/freetype2.pc : $(FT2SRCDIR)/builds/unix/freetype2.in \
+                                     $(FT2SRCDIR)/builds/unix/configure.raw \
+                                     $(SRCDIR)/$(CURDIR)/mmakefile.src
 	@$(ECHO) "Generating /Developer/lib/pkgconfig/freetype2.pc ..."
 	%mkdir_q dir=$(AROS_LIB)/pkgconfig
-	@$(SED) -e 's|%exec_prefix%|$${prefix}|' \
-	       -e 's|%ft_version%|$(FT2VERS)|' \
+	@ft_vers=`$(SED) -n "s|^version_info='\([0-9:]*\)'.*|\1|p" \
+	             $(FT2SRCDIR)/builds/unix/configure.raw | tr ':' '.'`; \
+	 if [ -z "$$ft_vers" ]; then \
+	     $(ECHO) "ERROR: no version_info in $(FT2SRCDIR)/builds/unix/configure.raw;" >&2 ; \
+	     $(ECHO) "       freetype2.pc would claim $(FT2VERS), which every consumer" >&2 ; \
+	     $(ECHO) "       comparing against the libtool version rejects." >&2 ; \
+	     exit 1 ; \
+	 fi; \
+	 $(SED) -e 's|%exec_prefix%|$${prefix}|' \
+	       -e "s|%ft_version%|$$ft_vers|" \
 	       -e 's|%includedir%|$${prefix}/include|' \
 	       -e "s|includedir}/freetype2|includedir}/freetype|g" \
 	       -e 's|%libdir%|$${prefix}/lib|' \

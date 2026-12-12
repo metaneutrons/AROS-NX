@@ -1,7 +1,7 @@
 #   AROS metamakefile for utf8proc
 include $(SRCDIR)/config/aros.cfg
 
-UTF8PROCVERSION=2.11.3
+UTF8PROCVERSION=2.12.0
 UTF8PROCREPOSITORIES = https://github.com/JuliaStrings/utf8proc/archive/refs/tags
 UTF8PROCARCHBASE     := v$(UTF8PROCVERSION)
 UTF8PROCBASEDIR     := utf8proc-$(UTF8PROCVERSION)
@@ -13,7 +13,6 @@ EXEDIR  := $(AROS_TESTS)/utf8
 
 %fetch mmake=workbench-libs-utf8proc-fetch archive=$(UTF8PROCARCHBASE) destination=$(PORTSDIR)/utf8proc \
     location=$(PORTSSOURCEDIR)/utf8proc archive_origins=$(UTF8PROCREPOSITORIES) suffixes=$(UTF8PROCARCHSUFFIX) \
-    checksums="$(UTF8PROCARCHBASE).tar.gz=sha256:abfed50b6d4da51345713661370290f4f4747263ee73dc90356299dfc7990c78" \
     patches_specs=$(UTF8PROCATCHSPEC)
 
 %create_patch mmake=workbench-libs-utf8proc-create-patch \

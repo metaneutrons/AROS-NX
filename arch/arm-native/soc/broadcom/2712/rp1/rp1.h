@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     Raspberry Pi 5 RP1 Southbridge definitions
 */
@@ -28,7 +27,17 @@
 /* Per-controller wrapper config (datasheet 5.1) */
 #define RP1_USB0_CFG_OFFSET     0x160000
 #define RP1_USB1_CFG_OFFSET     0x164000
-#define RP1_ETH_OFFSET          0x180000
+#define RP1_ETH_OFFSET          0x100000
+
+/* RP1 interrupt-to-message block in BAR1; REG_SET is an atomic set alias.
+   Datasheet 6.2, register layout from edk2-platforms Rp1BusDxe. */
+#define RP1_PCIE_BASE           0x00108000
+#define RP1_PCIE_REG_SET        (RP1_PCIE_BASE + 0x800)
+#define RP1_PCIE_MSIX_CFG(irq)  (0x008 + ((irq) * 4))
+#define  RP1_MSIX_CFG_ENABLE    (1 << 0)
+#define  RP1_MSIX_CFG_IACK      (1 << 2)    /* resend if still asserted */
+#define  RP1_MSIX_CFG_IACK_EN   (1 << 3)    /* level source: wait for IACK */
+#define RP1_INT_IO_BANK0        0
 
 struct RP1Base {
     struct Library  rp1_Lib;
@@ -40,9 +49,10 @@ struct RP1Base {
     OOP_Object     *rp1_PCIDevice;
     OOP_Object     *rp1_PCIDriver;
 
-    /* GIC INTIDs the xHCI controllers signal on, 0 if MSI is not up. */
+    /* GIC INTIDs of the xHCIs and the GEM, 0 if MSI is not up. */
     ULONG           rp1_USBIrq0;
     ULONG           rp1_USBIrq1;
+    ULONG           rp1_EthIrq;
 
     /* Pre-computed peripheral base addresses */
     IPTR            rp1_USB0;
@@ -52,6 +62,8 @@ struct RP1Base {
     IPTR            rp1_I2C0;
     IPTR            rp1_I2C1;
     IPTR            rp1_UART0;
+
+    ULONG           rp1_GPIOIrq0;   /* GIC INTID of IO_BANK0 (GPIO 0-27), 0 if no MSI */
 };
 
 #endif /* RP1_H */

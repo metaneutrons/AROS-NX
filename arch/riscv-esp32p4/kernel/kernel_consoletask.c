@@ -13,7 +13,6 @@
 #include "kernel_intern.h"
 #include "console_tap.h"
 
-#if !defined(P4_CONSOLE_WAIT)
 static void console_task(struct ExecBase *SysBase)
 {
     struct MsgPort *port = CreateMsgPort();
@@ -79,4 +78,3 @@ const struct Resident krnP4ConsoleResident =
     RTF_COLDSTART, 1, NT_TASK, 40,
     "esp32p4 console sender", "esp32p4 console sender 1.0", &console_init
 };
-#endif

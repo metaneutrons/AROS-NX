@@ -30,39 +30,22 @@
 #include "debug.h"
 
 /*
- * Would this packet change the medium?
- *
- * Deciding this from the packet type alone, before any of it is looked at,
- * is what makes the refusal below cheap and complete: nothing has been
- * allocated, no directory handle taken and no cache block touched, so there
- * is nothing to undo and nothing left dirty.
- *
- * FINDOUTPUT and FINDUPDATE are here because both may write: the first
- * creates or truncates, the second opens for update.  FINDINPUT is not, so
- * reading a file from a protected volume still works, which is the whole
- * point of mounting one.
+ * A lock the client already freed (a second UnLock() or Close()): FreeLock()
+ * clears the magic, so refuse it instead of freeing it again, and name the
+ * sender so the bug can be found.
  */
-static BOOL PacketWouldMutate(LONG type)
+static BOOL FreedLock(struct ExtFileLock *fl, struct DosPacket *pkt,
+    struct Globals *glob)
 {
-    switch (type)
-    {
-    case ACTION_WRITE:
-    case ACTION_SET_FILE_SIZE:
-    case ACTION_DELETE_OBJECT:
-    case ACTION_RENAME_OBJECT:
-    case ACTION_CREATE_DIR:
-    case ACTION_SET_PROTECT:
-    case ACTION_SET_DATE:
-    case ACTION_SET_COMMENT:
-    case ACTION_RENAME_DISK:
-    case ACTION_FORMAT:
-    case ACTION_MAKE_LINK:
-    case ACTION_FINDOUTPUT:
-    case ACTION_FINDUPDATE:
-        return TRUE;
-    default:
+    struct Task *sender;
+
+    if (fl == NULL || fl->magic == ID_FAT_DISK)
         return FALSE;
-    }
+
+    sender = pkt->dp_Port != NULL ? pkt->dp_Port->mp_SigTask : NULL;
+    bug("[fat] packet %ld with a freed lock %p from '%s'\n", (long)pkt->dp_Type,
+        fl, sender != NULL && sender->tc_Node.ln_Name != NULL ? sender->tc_Node.ln_Name : "?");
+    return TRUE;
 }
 
 void ProcessPackets(struct Globals *glob)
@@ -77,22 +60,7 @@ void ProcessPackets(struct Globals *glob)
 
         pkt = (struct DosPacket *)msg->mn_Node.ln_Name;
 
-        /*
-         * A write protected medium refuses every mutating packet here, before
-         * the switch below can reach it.  ERROR_DISK_WRITE_PROTECTED is what
-         * dos.library turns into "disk is write protected", and it is returned
-         * immediately, so no requester is opened and no retry is offered for
-         * something that cannot succeed on a second attempt.  The standard
-         * Startup-Sequence contains write probes, which is one reason it
-         * cannot be used unchanged while this holds.
-         */
-        if (glob->disk_writeprotected && PacketWouldMutate(pkt->dp_Type))
-        {
-            D(bug("[fat] refusing packet type %ld:"
-                " the medium is write protected\n", pkt->dp_Type));
-            err = ERROR_DISK_WRITE_PROTECTED;
-        }
-        else switch (pkt->dp_Type)
+        switch (pkt->dp_Type)
         {
         case ACTION_LOCATE_OBJECT:
             {
@@ -129,6 +97,12 @@ void ProcessPackets(struct Globals *glob)
                     fl != NULL ? fl->gl->dir_cluster : 0,
                     fl != NULL ? fl->gl->dir_entry : 0));
 
+                if (FreedLock(fl, pkt, glob))
+                {
+                    err = ERROR_INVALID_LOCK;
+                    break;
+                }
+
                 OpUnlockFile(fl, glob);
 
                 res = DOSTRUE;
@@ -148,7 +122,17 @@ void ProcessPackets(struct Globals *glob)
                 if ((err = TestLock(fl, glob)))
                     break;
 
-                if ((err = OpCopyLock(fl, &lock, glob)) == 0)
+                /* A FAT update handle already permits shared readers. Give
+                 * its owner the same shared lock by directory entry, without
+                 * resolving a name or changing the writer's access mode. */
+                if (pkt->dp_Type == ACTION_COPY_DIR_FH && fl != NULL &&
+                    fl->fl_Access == EXCLUSIVE_LOCK)
+                    err = LockFile(fl->gl->dir_cluster, fl->gl->dir_entry,
+                        SHARED_LOCK, &lock, glob);
+                else
+                    err = OpCopyLock(fl, &lock, glob);
+
+                if (err == 0)
                     res = (IPTR) MKBADDR(lock);
 
                 break;
@@ -216,7 +200,7 @@ void ProcessPackets(struct Globals *glob)
 
         case ACTION_EXAMINE_NEXT:
             {
-                struct ExtFileLock *fl = BADDR(pkt->dp_Arg1), *lock;
+                struct ExtFileLock *fl = BADDR(pkt->dp_Arg1);
                 struct FileInfoBlock *fib = BADDR(pkt->dp_Arg2);
                 struct DirHandle dh;
                 struct DirEntry de;
@@ -242,20 +226,12 @@ void ProcessPackets(struct Globals *glob)
                     break;
                 }
 
-                if ((err = LockFile(fl->ioh.first_cluster, dh.cur_index,
-                    SHARED_LOCK, &lock, glob)) != 0)
-                {
-                    ReleaseDirHandle(&dh, glob);
-                    break;
-                }
-
-                if (!(err = FillFIB(lock, fib, glob)))
+                if (!(err = FillFIBFromDirEntry(&de, fib, glob)))
                 {
                     fib->fib_DiskKey = dh.cur_index;
                     res = DOSTRUE;
                 }
 
-                FreeLock(lock, glob);
                 ReleaseDirHandle(&dh, glob);
 
                 break;
@@ -431,6 +407,12 @@ void ProcessPackets(struct Globals *glob)
                     fl != NULL ? fl->gl->dir_cluster : 0,
                     fl != NULL ? fl->gl->dir_entry : 0));
 
+                if (FreedLock(fl, pkt, glob))
+                {
+                    err = ERROR_INVALID_LOCK;
+                    break;
+                }
+
                 if ((err = TestLock(fl, glob)))
                     break;
 
@@ -526,7 +508,14 @@ void ProcessPackets(struct Globals *glob)
                 {
                     glob->disk_inhibited++;
                     if (glob->disk_inhibited == 1)
+                    {
+                        /* The disk is still there: write what the cache
+                         * holds before the volume goes away, or it is lost
+                         * when the volume is kept for its locks */
+                        if (glob->sb != NULL)
+                            UpdateDisk(glob);
                         DoDiskRemove(glob);
+                    }
                 }
                 else if (glob->disk_inhibited != 0)
                 {
@@ -569,6 +558,10 @@ void ProcessPackets(struct Globals *glob)
                 }
 
                 D(bug("\tNothing pending. Shutting down the handler\n"));
+
+                /* Write what the cache holds before the volume goes */
+                if (glob->sb != NULL)
+                    UpdateDisk(glob);
 
                 /* Risky, because of async. volume remove, but works */
                 DoDiskRemove(glob);
@@ -719,7 +712,7 @@ void ProcessPackets(struct Globals *glob)
                 }
 
                 err = FormatFATVolume(AROS_BSTR_ADDR(pkt->dp_Arg1),
-                    AROS_BSTR_strlen(pkt->dp_Arg1), glob);
+                    AROS_BSTR_strlen(pkt->dp_Arg1), pkt->dp_Arg2, glob);
                 if (err != 0)
                     break;
 

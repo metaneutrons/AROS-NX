@@ -43,6 +43,8 @@
 #define HC_MAXCONNS     8
 #define HC_RXQUEUE_MAX  8      /* SDUs kept per L2CAP channel when no read request is pending */
 #define HC_CHANCLOSE_MS 2000   /* grace period before an unused L2CAP channel is closed */
+#define HC_PEEROPEN_MS  2000   /* how long an incoming link waits for the peer to open its channels */
+#define HC_PEERAUTH_MS  2500   /* ... and for a bonded peer to authenticate it */
 
 /* HCI opcodes */
 #define HC_OP(ogf,ocf) BT_HCI_OPCODE(ogf, ocf)
@@ -106,6 +108,9 @@
 #define HC_OP_LE_CREATE_CONNECTION    HC_OP(0x08, 0x000d)
 #define HC_OP_LE_CREATE_CONN_CANCEL   HC_OP(0x08, 0x000e)
 #define HC_OP_LE_START_ENCRYPTION     HC_OP(0x08, 0x0019)
+#define HC_OP_LE_CONN_UPDATE          HC_OP(0x08, 0x0013)
+#define HC_OP_LE_REM_CONN_PARAM_REPLY HC_OP(0x08, 0x0020)
+#define HC_OP_LE_REM_CONN_PARAM_NEG   HC_OP(0x08, 0x0021)
 #define HC_OP_LE_LTK_REQ_REPLY        HC_OP(0x08, 0x001a)
 #define HC_OP_LE_LTK_REQ_NEG_REPLY    HC_OP(0x08, 0x001b)
 #define HC_GIAC_LAP                   0x9E8B33
@@ -137,7 +142,9 @@
 #define HC_EVT_LE_META                0x3e
 #define HC_LE_SUB_CONN_COMPLETE       0x01
 #define HC_LE_SUB_ADV_REPORT          0x02
+#define HC_LE_SUB_CONN_UPDATE         0x03
 #define HC_LE_SUB_LTK_REQUEST         0x05
+#define HC_LE_SUB_REMOTE_CONN_PARAM   0x06
 #define HC_LE_SUB_P256_COMPLETE       0x08
 #define HC_LE_SUB_DHKEY_COMPLETE      0x09
 #define HC_LE_SUB_ENH_CONN_COMPLETE   0x0a
@@ -204,7 +211,6 @@ struct BtHWEndpoint
     struct BtEndpoint  *hep_Endpoint;
     UWORD               hep_State;     /* HEPS_xxx */
     UWORD               hep_LocalCID;  /* L2CAP */
-    ULONG               hep_UseCnt;    /* BtChannel objects allocated on it */
     ULONG               hep_CloseTick; /* ms tick after which an unused channel closes */
     struct MinList      hep_ReadReqs;  /* BtChannel read requests */
     struct MinList      hep_RxQueue;   /* HCRxSDU */
@@ -244,7 +250,12 @@ struct BtHWConn
     }                   cn_GATTSubs[HC_GATT_MAXSUBS];
     struct BtServiceRecord *cn_GATTWrRec; /* a value the device wrote during this request */
     UWORD               cn_GATTWrIdx;
+    const UBYTE        *cn_GATTWrData;     /* valid for the duration of bGattRequest() */
+    UWORD               cn_GATTWrLen;
     BOOL                cn_GATTSeen;   /* the device has asked for something */
+    ULONG               cn_GATTSeq;    /* bt_GattSeq up to which this link was notified */
+    ULONG               cn_GATTIndSince; /* hc_Tick the unconfirmed indication was sent */
+    BOOL                cn_GATTIndDead;  /* the device stopped confirming: no more indications */
     UBYTE               cn_GATTVal[BGATT_MAXVALUE]; /* the value being read */
     struct MinList      cn_Endpoints;  /* BtHWEndpoint */
     struct MinList      cn_WaitReqs;   /* BtChannel requests waiting for the link */
@@ -254,6 +265,9 @@ struct BtHWConn
     UWORD               cn_EnumIndex;
     UWORD               cn_EnumCount;
     ULONG               cn_EnumHandles[32];
+    UBYTE              *cn_SDPRecs;    /* records of this enumeration, for bd_SDPCache */
+    ULONG               cn_SDPRecsLen;
+    BOOL                cn_SDPIncomplete; /* a record was skipped: not cached */
     struct bt_gatt_service cn_Services[BT_GATT_CLIENT_MAX_SERVICES];
     struct BtService   *cn_EnumSvc[BT_GATT_CLIENT_MAX_SERVICES]; /* the BtService each discovered service maps to */
     struct BtChannel   *cn_EnumReq;    /* control request waiting for enumeration */
@@ -264,6 +278,8 @@ struct BtHWConn
     /* pairing */
     UWORD               cn_PairState;
     struct BtChannel   *cn_PairReq;
+    BOOL                cn_PeerIOCapValid; /* cn_PeerIOCap came from IO Capability Response */
+    UBYTE               cn_PeerIOCap;     /* peer's BPIO_xxx for the current SSP pairing */
     /* LE pairing: btcore Security Manager, driven over fixed CID 6 */
     /* RFCOMM multiplexer (one per BR/EDR link, all DLCs of all services) */
     struct bt_rfcomm_session cn_RFCOMM;
@@ -277,6 +293,9 @@ struct BtHWConn
     struct bt_smp_cmac_aes128 cn_SMPCmac;
     BOOL                cn_SMPActive;     /* manager initialised for a pairing in progress */
     BOOL                cn_SMPChanOpen;   /* fixed SMP channel registered on this link */
+    UBYTE               cn_SMPRequest[7]; /* inbound request held for user consent */
+    UBYTE               cn_SMPRequestLen;
+    BOOL                cn_SMPAcceptWait; /* accepted: answer it once the entropy is in */
     BOOL                cn_EncryptPending;/* encryption with the stored key in flight (enumeration held back) */
     ULONG               cn_EncryptSince;  /* hc_Tick when it was requested (bConnTick() gives up on silence) */
     UBYTE               cn_SMPRandWait;   /* LE Rand completions to collect before starting */
@@ -285,14 +304,19 @@ struct BtHWConn
        (a keyboard), the pairing is run again without offering SC */
     BOOL                cn_SMPLegacy;     /* do not offer SC this time */
     BOOL                cn_PairRetry;     /* restart the pairing from bConnTick() (outside the SMP callback) */
+    ULONG               cn_ConnParamSeq;  /* bt_LEConnSeq last asked for as the LE peripheral */
+    ULONG               cn_ConnParamAt;   /* hc_Tick before which we do not ask */
+    ULONG               cn_PeerOpenUntil; /* incoming link: the peer opens its L2CAP channels first */
     UBYTE               cn_SMPKeySize;
     UBYTE               cn_SMPLTK[16];    /* key handed to LE Start Encryption (HCI byte order) */
     ULONG               cn_LastActivity;
     /* HCNS_CONNECTING without an HCI connect in flight: a class wants the
-       (bonded, sleeping) LE peer and the background scan connects as soon as
-       it advertises - no 10 s timeout, no controller time wasted paging. */
+       (bonded, sleeping) peer. LE: the background scan connects as soon as
+       it advertises. BR/EDR: the peer connects to us, or is paged at
+       cn_NextAttempt - no 10 s timeout, no controller time wasted paging. */
     BOOL                cn_WaitAdv;
     ULONG               cn_NextAttempt;   /* hc_Tick: while waiting, when to try a direct connect */
+    BOOL                cn_AcceptPending; /* our page is being cancelled for the peer's own */
     /* an unattended page from bConnClassicTick(): failures are expected
        (the peer may simply be away) - keep them out of the log and off the
        device's dead-count */
@@ -448,7 +472,8 @@ struct BtHWCore
 
     /* GATT server (gattsrv.c) */
     ULONG               hc_LEAdvSeq;       /* bt_LEAdvSeq the advertising was set up for */
-    ULONG               hc_GattSeq;        /* bt_GattSeq up to which subscribers were notified */
+    ULONG               hc_GattSeq;        /* bt_GattSeq up to which every link was notified
+                                              (the snapshots before it may be freed) */
     BOOL                hc_LEAdvAsked;     /* we asked the controller to advertise ... */
     BOOL                hc_LEAdvOn;        /* ... and it does */
     BOOL                hc_LEAdvWarned;    /* its refusal has been reported */
@@ -486,6 +511,7 @@ struct BtDevice * bNoteIncomingLE(struct BtHWCore *hc, const UBYTE *addr, UBYTE 
 void bGattSrvInit(struct BtHWConn *cn);
 void bGattSrvRefresh(struct BtHWCore *hc);
 void bGattSrvPoll(struct BtHWCore *hc);
+void bGattSrvLinkDown(struct BtHWConn *cn);
 LONG bStopDiscovery(struct BtHWCore *hc);
 void bReplyChannel(struct BtBase *BluetoothBase, struct BtChannel *bch, LONG error, ULONG actual);
 void bStartACLWrite(struct BtHWCore *hc);

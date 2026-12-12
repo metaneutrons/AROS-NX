@@ -1,6 +1,5 @@
 /*
     Copyright (C) 2026, The AROS Development Team. All rights reserved.
-    Author: Fabian Schmieder (@metaneutrons)
 
     m68kemu.library — RunHunk / RunFile entry points
 */
@@ -27,6 +26,9 @@ static LONG emu_proc_entry(void)
     if (!ctx) return -1;
 
     ctx->exit_code = M68KEmu_Execute(ctx);
+    m68k_wbstartup_done(ctx);
+    m68k_home_done(ctx, m68k_main_home_borrowed(ctx));   /* this process's pr_HomeDir (and pr_CurrentDir) go when it ends */
+    m68k_restore_windowptr(ctx);
     return ctx->exit_code;
 }
 
@@ -35,7 +37,7 @@ static LONG emu_proc_entry(void)
 static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
                               CONST_STRPTR argPtr, ULONG argSize,
                               ULONG stackSize, const char *programName,
-                              struct M68KEmuLibBase *M68KEmuBase)
+                              BPTR homeDir, struct M68KEmuLibBase *M68KEmuBase)
 {
     ULONG m68k_sysbase, m68k_argptr;
     LONG result = -1;
@@ -75,22 +77,41 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
         snprintf(ctx->program_name, sizeof(ctx->program_name), "%s", programName);
     }
 
+    /* C startup reads pr_Arguments from the initial Process shadow. */
+    ctx->m68k_argptr  = m68k_argptr;
+    ctx->m68k_argsize = argSize;
+
     /* Init ExecBase shadow data fields */
     shadow_init_execbase(ctx, m68k_sysbase, SysBase);
 
     /* Auto-open libraries referenced by C startup tables */
     M68KEmu_AutoOpenLibs(ctx);
 
-    /* Store arguments for the entry point —
-       M68KEmu_Execute will set registers after reset */
+    /* Store the remaining entry-point state; M68KEmu_Execute sets
+       registers from this context after reset. */
     ctx->entry_point  = entry;
-    ctx->m68k_argptr  = m68k_argptr;
-    ctx->m68k_argsize = argSize;
     ctx->m68k_sysbase = m68k_sysbase;
 
     /* If stackSize is 0, run directly (non-threaded) */
     if (stackSize == 0)
-        return M68KEmu_Execute(ctx);
+    {
+        /* PROGDIR: is the program's own directory, not the caller's */
+        BPTR oldHome = homeDir ? SetProgramDir(homeDir) : BNULL;
+        LONG rc;
+
+        m68k_home_caller_set(ctx, homeDir);   /* the caller's, put back and freed by its value */
+
+        rc = M68KEmu_Execute(ctx);
+        m68k_wbstartup_done(ctx);
+        m68k_home_caller_done(ctx, homeDir);   /* homeDir's slot goes before it is freed; a directory not put in stays */
+        if (homeDir)
+        {
+            SetProgramDir(oldHome);
+            UnLock(homeDir);
+        }
+        m68k_restore_windowptr(ctx);
+        return rc;
+    }
 
     /* Spawn emulator in its own AROS process.
      * NP_Synchronous=TRUE makes us block until the child exits.
@@ -100,6 +121,9 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
         CurrentDir(curdir);  /* restore */
 
         BPTR dirlock = DupLock(curdir);
+        struct Process *me = (struct Process *)FindTask(NULL);
+        /* started from a Shell: the program checks pr_CLI to know it */
+        IPTR is_cli = (me->pr_Task.tc_Node.ln_Type == NT_PROCESS && me->pr_CLI) ? TRUE : FALSE;
 
         struct TagItem tags[] = {
             { NP_Entry,       (IPTR)emu_proc_entry },
@@ -108,10 +132,17 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
             { NP_UserData,    (IPTR)ctx },
             { NP_FreeSeglist, FALSE },
             { NP_Input,       (IPTR)Input() },
+            { NP_Arguments,   (IPTR)argPtr },
             { NP_CloseInput,  FALSE },
             { NP_Output,      (IPTR)Output() },
             { NP_CloseOutput, FALSE },
+            /* Borrow all three caller streams; the child must not close them. */
+            { NP_Error,       me->pr_Task.tc_Node.ln_Type == NT_PROCESS
+                              ? (IPTR)me->pr_CES : (IPTR)BNULL },
+            { NP_CloseError,  FALSE },
             { NP_CurrentDir,  (IPTR)dirlock },
+            { homeDir ? NP_HomeDir : TAG_IGNORE, (IPTR)homeDir },
+            { NP_Cli,         is_cli },
             { TAG_DONE,       0 }
         };
 
@@ -123,6 +154,7 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
         else
         {
             UnLock(dirlock);
+            if (homeDir) UnLock(homeDir);
             result = -1;
         }
     }
@@ -165,19 +197,61 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
     AROS_LIBFUNC_INIT
 
     struct M68KEmuContext *ctx;
+    struct Process *me = (struct Process *)FindTask(NULL);
+    struct Message *wb = NULL;
     ULONG entry;
     LONG result = -1;
+    BOOL refused;
 
-    ctx = M68KEmu_CreateContext(M68KEmuBase);
+    /* started from Workbench: its startup message is taken before the
+       first DOS call of this process, as the native startup code does */
+    if (me->pr_Task.tc_Node.ln_Type == NT_PROCESS && !me->pr_CLI)
+    {
+        WaitPort(&me->pr_MsgPort);
+        wb = GetMsg(&me->pr_MsgPort);
+    }
+    ctx = M68KEmu_CreateContextWithStack(M68KEmuBase, stackSize);
     if (!ctx)
+    {
+        if (wb)
+            ReplyMsg(wb);
         return -1;
+    }
+    ctx->wb_startup = wb;
 
-    entry = M68KEmu_LoadHunks(ctx, segList);
+    {
+        char tracebuf[4];
+        if (GetVar((CONST_STRPTR)"M68KEMU_TRACE", (STRPTR)tracebuf, sizeof(tracebuf), 0) > 0)
+        {
+            if (tracebuf[0] == 'm') ctx->trace_after_msg = TRUE;    /* "msg": start at the first IntuiMessage */
+            else if (tracebuf[0] == 'e') ctx->trace_end = TRUE;     /* "end": the last calls when it ends */
+            else ctx->trace_calls = TRUE;
+        }
+    }
+
+    /* M68KEMU_CPU: the interpreter, or an engine under it (m68kemu_engine.c) */
+    refused = m68k_engine_select(ctx) < 0;
+    entry = refused ? 0 : M68KEmu_LoadHunks(ctx, segList);
+    if (ctx->trace_calls) bug("[m68kemu] TRACE build " __DATE__ " " __TIME__ " RunHunk seglist %p stack %u args %u -> entry %08x\n",
+        BADDR(segList), (unsigned)stackSize, (unsigned)argSize, (unsigned)entry);
     if (entry)
+    {
+        char name[108];
+        /* the Shell's command name, or the task name, for messages */
+        if (!GetProgramName((STRPTR)name, sizeof(name)) || !name[0])
+        {
+            struct Task *me = FindTask(NULL);
+            snprintf(name, sizeof(name), "%s", me->tc_Node.ln_Name ? me->tc_Node.ln_Name : "");
+        }
         result = setup_and_execute(ctx, entry, argPtr, argSize,
-                                   stackSize, NULL, M68KEmuBase);
-
-    M68KEmu_DestroyContext(ctx);
+                                   stackSize, name[0] ? name : NULL, BNULL, M68KEmuBase);
+    }
+    m68k_wbstartup_done(ctx);
+    if (ctx->eng_refused)                               /* found when the program's CPU was made */
+        refused = TRUE;
+    m68k_context_release(ctx);
+    if (refused)
+        SetIoErr(ERROR_INVALID_RESIDENT_LIBRARY);       /* M68KEMU_CPU asked for what is not there */
     return result;
 
     AROS_LIBFUNC_EXIT
@@ -203,6 +277,7 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
     UBYTE *fileData;
     ULONG entry;
     LONG result = -1;
+    BOOL refused;
 
     fh = Open(fileName, MODE_OLDFILE);
     if (!fh) return -1;
@@ -218,17 +293,27 @@ static LONG setup_and_execute(struct M68KEmuContext *ctx, ULONG entry,
     { FreeMem(fileData, fileSize); Close(fh); return -1; }
     Close(fh);
 
-    ctx = M68KEmu_CreateContext(M68KEmuBase);
+    ctx = M68KEmu_CreateContextWithStack(M68KEmuBase, stackSize);
     if (!ctx) { FreeMem(fileData, fileSize); return -1; }
 
-    entry = M68KEmu_LoadHunksFromMemory(ctx, fileData, fileSize);
+    refused = m68k_engine_select(ctx) < 0;
+    entry = refused ? 0 : M68KEmu_LoadHunksFromMemory(ctx, fileData, fileSize);
     FreeMem(fileData, fileSize);
 
     if (entry)
+    {
+        BPTR lock = Lock(fileName, SHARED_LOCK);
+        BPTR homeDir = lock ? ParentDir(lock) : BNULL;
+        UnLock(lock);
         result = setup_and_execute(ctx, entry, argPtr, argSize,
-                                   stackSize, fileName, M68KEmuBase);
+                                   stackSize, fileName, homeDir, M68KEmuBase);
+    }
 
-    M68KEmu_DestroyContext(ctx);
+    if (ctx->eng_refused)
+        refused = TRUE;
+    m68k_context_release(ctx);
+    if (refused)
+        SetIoErr(ERROR_INVALID_RESIDENT_LIBRARY);
     return result;
 
     AROS_LIBFUNC_EXIT

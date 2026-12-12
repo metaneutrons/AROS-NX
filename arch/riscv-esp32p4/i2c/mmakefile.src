@@ -5,10 +5,8 @@ include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
 # hidd.i2c bus driver for the ESP32-P4's two I2C controllers.
 #
 # The controller runs whole transactions from a command list, so this
-# subclasses hidd.i2c at the transaction level, as dwi2c does.  The
-# transport, p4i2c_hw.c, is shared with the kernel, which needs I2C before
-# Exec; a package module may not call kernel symbols, so this links its own
-# copy and its own timebase (p4i2c_time.c).
+# subclasses hidd.i2c at the transaction level, as dwi2c does.
+# p4i2c_hw.c implements the transport and p4i2c_time.c supplies its timebase.
 #
 
 FILES := p4i2c_init p4i2c_class p4i2c_hw p4i2c_time

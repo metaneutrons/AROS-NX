@@ -3,9 +3,9 @@
  *
  * Based upon usergroup.library from AmiTCP/IP.
  *
- * Copyright © 2025-2026 The AROS Dev Team.
- * Copyright © 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
- *                  Helsinki University of Technology, Finland.
+ * Copyright (C) 2025-2026 The AROS Dev Team.
+ * Copyright (C) 1993 AmiTCP/IP Group, <AmiTCP-Group@hut.fi>
+ *                    Helsinki University of Technology, Finland.
  */
 
 /****** usergroup.library/--background-- ***********************************
@@ -103,8 +103,8 @@
         SAS C Manual, libinit.c and libinitr.o
 
     COPYRIGHT
-        Copyright © 1980--1991 The Regents of the University of California.
-        Copyright © 1993, 1994 AmiTCP/IP-Group, <AmiTCP-Group@hut.fi>,
+        Copyright ï¿½ 1980--1991 The Regents of the University of California.
+        Copyright ï¿½ 1993, 1994 AmiTCP/IP-Group, <AmiTCP-Group@hut.fi>,
         Helsinki University of Technology, Finland.
 
 ****************************************************************************
@@ -113,11 +113,11 @@
 /****** usergroup.library/--Licence-- **************************************
 
    USERGROUP.LIBRARY LICENCE
-        The usergroup.library is Copyright © 1993, 1994 AmiTCP/IP-Group,
+        The usergroup.library is Copyright ï¿½ 1993, 1994 AmiTCP/IP-Group,
         <AmiTCP-Group@hut.fi>, Helsinki University of Technology, Finland.
 
         The usergroup.library contains source code from 4.3BSD Net2 release.
-        The 4.3BSD Net2 release is copyright © 1980 --- 1991 The Regents of
+        The 4.3BSD Net2 release is copyright ï¿½ 1980 --- 1991 The Regents of
         the University of California.  The following licence apply to the
         usergroup.library and its documentation:
 
@@ -251,7 +251,24 @@ static int UserGroup__Init(LIBBASETYPEPTR LIBBASE)
     return FALSE;
 }
 
+/*
+ * Every task gets a base of its own: a copy of the root base, made by
+ * OpenLib - UserGroup__Init() ran only once, in the task that loaded the
+ * library. What belongs to the opening task is set up here: it owns its
+ * base (ug_OpenUnit() serves only the owner), and its netinfo semaphore
+ * must not be a copy of the root base's (whose list it would point into).
+ */
+static int UserGroup__Open(LIBBASETYPEPTR LIBBASE)
+{
+    D(bug("[UserGroup] %s()\n", __func__));
+
+    LIBBASE->owner = FindTask(NULL);
+    InitSemaphore(&LIBBASE->ni_lock);
+    return TRUE;
+}
+
 ADD2INITLIB(UserGroup__Init, 0)
+ADD2OPENLIB(UserGroup__Open, 0)
 ADD2EXPUNGELIB(UserGroup__Expunge, 0)
 ADD2CLOSELIB(UserGroup__Close, 0)
 #endif
@@ -367,8 +384,7 @@ BYTE ug_DoIO(struct NetInfoReq *req)
 /****** usergroup.library/ug_SetupContextTags ********************************
 
     NAME
-        ug_SetupContextTagList - Set up the caller context
-        ug_SetupContextTags    -  varargs stub for ug_SetupContextTagList
+        ug_SetupContextTagList, ug_SetupContextTags
 
     SYNOPSIS
         success = ug_SetupContextTagList(taglist)
@@ -382,6 +398,9 @@ BYTE ug_DoIO(struct NetInfoReq *req)
 
 
     FUNCTION
+        ug_SetupContextTagList - Set up the caller context
+        ug_SetupContextTags    -  varargs stub for ug_SetupContextTagList
+
         The function ug_SetupContextTags() will prepare the library caller
         context.
 

@@ -24,6 +24,7 @@
 
 #include <aros/config.h>
 #include "secondary_hw.h"
+#include "tls.h"
 
 _start:
 	/* Mask machine interrupts until there is a dispatcher for them */
@@ -82,7 +83,7 @@ _start:
 	 * been written yet, and the first write moves it to DIRTY, which
 	 * is what the lazy save keys on.
 	 */
-	li	t0, 0x2000		/* MSTATUS_FS_INITIAL        */
+	li	t0, 0x2000		/* mstatus FS = Initial      */
 	csrs	mstatus, t0
 
 	/* Clear .bss. The ldscript 4-aligns both ends. */
@@ -93,18 +94,18 @@ _start:
 	addi	t0, t0, 4
 	j	1b
 2:
-#ifdef P4_SECONDARY_PROBE
-	/* These registers survive our BSS loop; snapshot only AFTER clearing it.
-	   No C has run and the secondary was isolated before any BSS store. */
-	la t0, __p4_secondary_boot_snapshot
-	sw s0, 0(t0)
-	sw s1, 4(t0)
-	sw s2, 8(t0)
-	sw s3, 12(t0)
-	sw s4, 16(t0)
-#endif
 	/* Record and pass on the hart we came up on */
 	csrr	a0, mhartid
+	/* Per-hart TLS (see riscv-native/kernel/tls.h): the boot hart's is
+	   static, so tp is valid before the first C call - the trap path
+	   counts its nesting through it - and its traps are taken on
+	   riscv-native's boot trap stack, which is in internal SRAM */
+	la	tp, __riscv_boot_tls
+	sw	a0, TLS_HARTID_OFFSET(tp)
+	la	t0, __riscv_boot_trapstack
+	li	t1, RISCV_BOOT_TRAPSTACKSIZE
+	add	t0, t0, t1
+	sw	t0, TLS_STACKTOP_OFFSET(tp)
 	la	t0, __boot_hartid
 	sw	a0, 0(t0)
 
@@ -136,10 +137,3 @@ __boot_hartid:
 __boot_stack:
 	.space	16384
 __boot_stack_end:
-
-#ifdef P4_SECONDARY_PROBE
-	.balign 16
-	.globl __p4_secondary_boot_snapshot
-__p4_secondary_boot_snapshot:
-	.space 32
-#endif

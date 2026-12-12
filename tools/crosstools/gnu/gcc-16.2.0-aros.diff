@@ -814,6 +814,42 @@ diff -ruN gcc-16.2.0/gcc/config/m68k/t-aros gcc-16.2.0.aros/gcc/config/m68k/t-ar
 @@ -0,0 +1,2 @@
 +# Custom multilibs for AROS
 +M68K_MLIB_CPU += && match(MLIB, "^68")
+diff -ruN gcc-16.2.0/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc gcc-16.2.0.aros/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
+--- gcc-16.2.0/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
++++ gcc-16.2.0.aros/gcc/config/riscv/riscv-bclr-lowest-set-bit.cc
+@@ -138,8 +138,8 @@
+ 		 we need to verify its input doesn't change between
+ 		 START and NEXT.  We also have to verify that its
+ 		 destination is unused between those points.  */
+-	      if (reg_set_between_p (XEXP (SET_SRC (set), 0), start, next)
+-		  || reg_used_between_p (SET_DEST (set), start, next))
++	      if (reg_set_between_p (XEXP (SET_SRC (set), 0), PREV_INSN (start), next)
++		  || reg_used_between_p (SET_DEST (set), PREV_INSN (start), next))
+ 		return NULL;
+ 
+ 	      return next;
+@@ -275,7 +275,7 @@
+ 	  if (later_ctz)
+ 	    {
+ 	      /* Remove the CTZ from the stream and reemit it immediately
+-		 after NEXT.  XXX FIXME.  Need to prove this is safe.  */
++		 after NEXT.  */
+ 	      df_insn_delete (later_ctz);
+ 	      remove_insn (later_ctz);
+ 	      SET_PREV_INSN (later_ctz) = NULL;
+@@ -290,6 +290,12 @@
+ 	      pat = gen_rtx_AND (GET_MODE (dec_dest), pat, dec_src);
+ 	      pat = gen_rtx_SET (and_dest, pat);
+ 	      df_insn_rescan (emit_insn_after (pat, NEXT_INSN (next)));
++
++	      /* And remove the original AND.  */
++	      df_insn_delete (next);
++	      remove_insn (next);
++	      SET_PREV_INSN (next) = NULL;
++	      SET_NEXT_INSN (next) = NULL;
+ 	    }
+ 	}
+     }
 diff -ruN gcc-16.2.0/gcc/config/rs6000/aros.h gcc-16.2.0.aros/gcc/config/rs6000/aros.h
 --- gcc-16.2.0/gcc/config/rs6000/aros.h	1970-01-01 00:00:00.000000000 +0000
 +++ gcc-16.2.0.aros/gcc/config/rs6000/aros.h	2020-12-27 16:58:14.310000000 +0000
@@ -1492,6 +1528,27 @@ diff -ruN gcc-16.2.0/libatomic/libatomic_i.h gcc-16.2.0.aros/libatomic/libatomic
  
  /* Macros for handing sub-word sized quantities.  */
  #define MASK_1		((UWORD)0xff)
+diff -ruN gcc-16.2.0/libgcc/config/aarch64/t-aros gcc-16.2.0.aros/libgcc/config/aarch64/t-aros
+--- gcc-16.2.0/libgcc/config/aarch64/t-aros	1970-01-01 00:00:00.000000000 +0000
++++ gcc-16.2.0.aros/libgcc/config/aarch64/t-aros	2026-11-26 14:30:00.000000000 +0000
+@@ -0,0 +1,17 @@
++# The routines t-aarch64 adds, without its $(WERROR): with it the build
++# trips over warnings in the target headers gthr pulls in. The unwinder
++# calls the SME runtime, and __builtin___clear_cache needs sync-cache.c.
++# AROS has no shared libgcc, so the EH objects land in libgcc.a and the
++# SME symbol map is not needed. cpuinfo.c is empty without <sys/auxv.h>.
++LIB2ADD += $(srcdir)/config/aarch64/sync-cache.c
++LIB2ADD += $(srcdir)/config/aarch64/cpuinfo.c
++
++LIB2ADDEH += \
++	$(srcdir)/config/aarch64/__aarch64_have_sme.c \
++	$(srcdir)/config/aarch64/__arm_get_current_vg.S \
++	$(srcdir)/config/aarch64/__arm_sme_state.S \
++	$(srcdir)/config/aarch64/__arm_tpidr2_restore.S \
++	$(srcdir)/config/aarch64/__arm_tpidr2_save.S \
++	$(srcdir)/config/aarch64/__arm_za_disable.S
++
++LIBGCC2_CFLAGS += -Wno-prio-ctor-dtor
 diff -ruN gcc-16.2.0/libgcc/config/arm/t-aros gcc-16.2.0.aros/libgcc/config/arm/t-aros
 --- gcc-16.2.0/libgcc/config/arm/t-aros	1970-01-01 00:00:00.000000000 +0000
 +++ gcc-16.2.0.aros/libgcc/config/arm/t-aros	2020-12-27 16:58:14.310000000 +0000
@@ -1749,9 +1806,9 @@ diff -ruN gcc-16.2.0/libgcc/config.host gcc-16.2.0.aros/libgcc/config.host
 +	# one declaring the helpers unwind-dw2-execute_cfa.h calls.
 +	md_unwind_def_header=aarch64/aarch64-unwind-def.h
 +	md_unwind_header=aarch64/aarch64-unwind.h
-+	# Out-of-line atomics and TFmode soft float. The generic aros case
-+	# below leaves tmake_file empty, which is not enough on aarch64.
-+	tmake_file="${tmake_file} ${cpu_type}/t-lse ${cpu_type}/t-softfp t-softfp"
++	# The aarch64 routines (the SME runtime the unwinder calls among them),
++	# LSE atomics and TFmode soft float: the generic aros case sets none.
++	tmake_file="${tmake_file} ${cpu_type}/t-aros ${cpu_type}/t-lse ${cpu_type}/t-softfp t-softfp"
 +	;;
 +*-*-aros*)
 +	tmake_file=
@@ -2534,7 +2591,7 @@ diff -ruN gcc-16.2.0/libstdc++-v3/configure gcc-16.2.0.aros/libstdc++-v3/configu
    ;
    return 0;
  }
-@@ -28986,6 +28990,142 @@
+@@ -28986,6 +28990,144 @@
  
  # Base decisions on target environment.
  case "${host}" in
@@ -2555,6 +2612,8 @@ diff -ruN gcc-16.2.0/libstdc++-v3/configure gcc-16.2.0.aros/libstdc++-v3/configu
 +done
 +
 +
++    GLIBCXX_CHECK_COMPLEX_MATH_SUPPORT
++    GLIBCXX_CHECK_WCHAR_T_SUPPORT
 +
 +    $as_echo "#define HAVE_ACOSF 1" >>confdefs.h
 +
@@ -2715,7 +2774,7 @@ diff -ruN gcc-16.2.0/libstdc++-v3/configure.host gcc-16.2.0.aros/libstdc++-v3/co
 diff -ruN gcc-16.2.0/libstdc++-v3/crossconfig.m4 gcc-16.2.0.aros/libstdc++-v3/crossconfig.m4
 --- gcc-16.2.0/libstdc++-v3/crossconfig.m4	2026-08-07 07:46:10.784761713 +0000
 +++ gcc-16.2.0.aros/libstdc++-v3/crossconfig.m4	2020-12-27 16:58:14.310000000 +0000
-@@ -5,6 +5,71 @@
+@@ -5,6 +5,73 @@
  AC_DEFUN([GLIBCXX_CROSSCONFIG],[
  # Base decisions on target environment.
  case "${host}" in
@@ -2723,6 +2782,8 @@ diff -ruN gcc-16.2.0/libstdc++-v3/crossconfig.m4 gcc-16.2.0.aros/libstdc++-v3/cr
 +    AC_CHECK_HEADERS([nan.h ieeefp.h endian.h sys/isa_defs.h machine/endian.h \
 +    machine/param.h sys/machine.h sys/types.h fp.h locale.h float.h inttypes.h])
 +
++    GLIBCXX_CHECK_COMPLEX_MATH_SUPPORT
++    GLIBCXX_CHECK_WCHAR_T_SUPPORT
 +
 +    AC_DEFINE(HAVE_ACOSF)
 +    AC_DEFINE(HAVE_ACOSL)
@@ -2798,6 +2859,20 @@ diff -ruN gcc-16.2.0/libstdc++-v3/include/Makefile.in gcc-16.2.0.aros/libstdc++-
  	    -e 's,^#include "\(.*\)",#include <bits/\1>,g' \
  	    < $< > $@
  
+diff -ruN gcc-16.2.0/libstdc++-v3/include/bits/fs_path.h gcc-16.2.0.aros/libstdc++-v3/include/bits/fs_path.h
+--- gcc-16.2.0/libstdc++-v3/include/bits/fs_path.h	2026-12-04 23:02:19.767508497 +0000
++++ gcc-16.2.0.aros/libstdc++-v3/include/bits/fs_path.h	2026-12-04 23:02:20.669035408 +0000
+@@ -1338,6 +1338,10 @@
+   {
+ #ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+     return has_root_name() && has_root_directory();
++#elif defined(__AROS__)
++    // "Volume:dir/file" names its volume, device or assign, so it does not
++    // depend on the current directory.
++    return has_root_directory() || has_root_name();
+ #else
+     return has_root_directory();
+ #endif
 diff -ruN gcc-16.2.0/libstdc++-v3/include/std/ratio gcc-16.2.0.aros/libstdc++-v3/include/std/ratio
 --- gcc-16.2.0/libstdc++-v3/include/std/ratio	2026-08-07 07:46:10.891763376 +0000
 +++ gcc-16.2.0.aros/libstdc++-v3/include/std/ratio	2020-12-27 16:58:14.310000000 +0000
@@ -2816,6 +2891,85 @@ diff -ruN gcc-16.2.0/libstdc++-v3/include/std/ratio gcc-16.2.0.aros/libstdc++-v3
        static constexpr int __shift = __builtin_clzll(__d);
        static constexpr int __coshift_ = sizeof(uintmax_t) * 8 - __shift;
        static constexpr int __coshift = (__shift != 0) ? __coshift_ : 0;
+diff -ruN gcc-16.2.0/libstdc++-v3/src/c++17/fs_ops.cc gcc-16.2.0.aros/libstdc++-v3/src/c++17/fs_ops.cc
+--- gcc-16.2.0/libstdc++-v3/src/c++17/fs_ops.cc	2026-12-04 23:02:20.644090508 +0000
++++ gcc-16.2.0.aros/libstdc++-v3/src/c++17/fs_ops.cc	2026-12-04 23:02:20.669769508 +0000
+@@ -162,7 +162,8 @@
+ fs::canonical(const path& p, error_code& ec)
+ {
+   path result;
+-#ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
++#if defined _GLIBCXX_FILESYSTEM_IS_WINDOWS || defined __AROS__
++  // (AROS: "." and ".." are not names the filesystems know)
+   const path pa = absolute(p.lexically_normal(), ec);
+ #else
+   const path pa = absolute(p, ec);
+diff -ruN gcc-16.2.0/libstdc++-v3/src/c++17/fs_path.cc gcc-16.2.0.aros/libstdc++-v3/src/c++17/fs_path.cc
+--- gcc-16.2.0/libstdc++-v3/src/c++17/fs_path.cc	2026-12-04 23:02:20.645229808 +0000
++++ gcc-16.2.0.aros/libstdc++-v3/src/c++17/fs_path.cc	2026-12-04 23:02:20.669640308 +0000
+@@ -126,6 +126,18 @@
+ 	while (pos < len && is_dir_sep(input[pos]))
+ 	  ++pos;
+       }
++#ifdef __AROS__
++    else if (const auto colon = input.find_first_of(":/");
++	     colon != input.npos && input[colon] == ':')
++      {
++	// "Volume:dir/file": the volume, device or assign name, with its
++	// colon, is the root name. Nothing stands between it and the first
++	// filename, so there is no root directory.
++	root.first.str = input.substr(0, colon + 1);
++	root.first.type = _Type::_Root_name;
++	pos = colon + 1;
++      }
++#endif
+ #ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+     else if (is_disk_designator(input.substr(0, 2)))
+       {
+@@ -772,6 +784,10 @@
+ 
+   bool is_absolute = root_path.first.type == _Type::_Root_dir
+     || root_path.second.type == _Type::_Root_dir;
++#ifdef __AROS__
++  if (root_path.first.type == _Type::_Root_name)
++    is_absolute = true; // "Volume:..."
++#endif
+   if (is_absolute || this->empty())
+     {
+       operator=(s);
+@@ -933,6 +949,16 @@
+ 	return *this += p.native();
+     }
+ 
++#ifdef __AROS__
++  if (_M_type() == _Type::_Root_name
++      || p._M_pathname.find(':') != string_type::npos)
++    {
++      // Handle path("Vol") += path(":x") and path("Vol:") += path("x"),
++      // where the root name changes or a filename has to follow it
++      *this = path(_M_pathname + p._M_pathname);
++      return *this;
++    }
++#endif
+ #if _GLIBCXX_FILESYSTEM_IS_WINDOWS
+   if (_M_type() == _Type::_Root_name
+       || (_M_type() == _Type::_Filename && _M_pathname.size() == 1))
+@@ -1139,6 +1165,15 @@
+       return;
+     }
+ 
++#ifdef __AROS__
++  if (_M_type() == _Type::_Root_name || s.find(':') != s.npos)
++    {
++      // Handle path("Vol") += ":x" and path("Vol:") += "x", where the
++      // root name changes or a filename has to follow it
++      *this = path(_M_pathname + string_type(s));
++      return;
++    }
++#endif
+ #if _GLIBCXX_FILESYSTEM_IS_WINDOWS
+   if (_M_type() == _Type::_Root_name
+       || (_M_type() == _Type::_Filename && _M_pathname.size() == 1))
 diff -ruN gcc-16.2.0/libstdc++-v3/src/filesystem/ops-common.h gcc-16.2.0.aros/libstdc++-v3/src/filesystem/ops-common.h
 --- gcc-16.2.0/libstdc++-v3/src/filesystem/ops-common.h
 +++ gcc-16.2.0.aros/libstdc++-v3/src/filesystem/ops-common.h
@@ -2841,266 +2995,3 @@ diff -ruN gcc-16.2.0/libstdc++-v3/src/filesystem/ops-common.h gcc-16.2.0.aros/li
    }
  #endif
  
-diff -ruN gcc-16.2.0/gcc/aros-config-record.awk gcc-16.2.0.aros/gcc/aros-config-record.awk
---- gcc-16.2.0/gcc/aros-config-record.awk
-+++ gcc-16.2.0.aros/gcc/aros-config-record.awk
-@@ -0,0 +1,52 @@
-+# Replace recorded GCC configure roots literally.
-+function valid_root(value) {
-+  return (value != "" && value != "/" && substr(value, 1, 1) == "/" && index(value, "\n") == 0)
-+}
-+
-+function remap(input,    output, pos, build_match, source_match, root,
-+               replacement) {
-+  output = ""
-+  pos = 1
-+  while (pos <= length(input)) {
-+    build_match = (substr(input, pos, length(build_root)) == build_root)
-+    source_match = (substr(input, pos, length(source_root)) == source_root)
-+    if (build_match || source_match) {
-+      if (build_match && source_match) {
-+        if (length(build_root) >= length(source_root)) {
-+          root = build_root
-+          replacement = "/aros-build"
-+        } else {
-+          root = source_root
-+          replacement = "/aros-source"
-+        }
-+      } else if (build_match) {
-+        root = build_root
-+        replacement = "/aros-build"
-+      } else {
-+        root = source_root
-+        replacement = "/aros-source"
-+      }
-+      output = output replacement
-+      pos += length(root)
-+    } else {
-+      output = output substr(input, pos, 1)
-+      pos++
-+    }
-+  }
-+  return output
-+}
-+
-+BEGIN {
-+  build_root = ENVIRON["AROS_GCC_RELEASE_BUILD_ROOT"]
-+  source_root = ENVIRON["AROS_GCC_RELEASE_SOURCE_ROOT"]
-+  if (!valid_root(build_root) || !valid_root(source_root)) {
-+    print "AROS_GCC_RELEASE_BUILD_ROOT and AROS_GCC_RELEASE_SOURCE_ROOT must be absolute non-root paths without newlines" > "/dev/stderr"
-+    exit 2
-+  }
-+}
-+
-+{
-+  if (NR > 1)
-+    printf "\n"
-+  printf "%s", remap($0)
-+}
-diff -ruN gcc-16.2.0/gcc/configure.ac gcc-16.2.0.aros/gcc/configure.ac
---- gcc-16.2.0/gcc/configure.ac
-+++ gcc-16.2.0.aros/gcc/configure.ac
-@@ -2240,15 +2240,20 @@
- 
- changequote(,)dnl
- # Compile in configure arguments.
-+gcc_record_arguments=$TOPLEVEL_CONFIGURE_ARGUMENTS
-+if test "x$AROS_GCC_RELEASE_LAYOUT" = xyes; then
-+	gcc_record_arguments=`printf '%sX' "$gcc_record_arguments" | $AWK -f "$srcdir/aros-config-record.awk"` || AC_MSG_ERROR([cannot normalize AROS release configuration arguments])
-+	gcc_record_arguments=${gcc_record_arguments%X}
-+fi
- if test -f configargs.h ; then
- 	# Being re-configured.
- 	gcc_config_arguments=`grep configuration_arguments configargs.h | sed -e 's/.*"\([^"]*\)".*/\1/'`
- 	gcc_reconf_arguments=`echo "$gcc_config_arguments" | sed -e 's/^.*\( : (reconfigured) .*$\)/\1/'`
--	if [ "$gcc_reconf_arguments" != " : (reconfigured) $TOPLEVEL_CONFIGURE_ARGUMENTS" ]; then
--		gcc_config_arguments="$gcc_config_arguments : (reconfigured) $TOPLEVEL_CONFIGURE_ARGUMENTS"
-+	if [ "$gcc_reconf_arguments" != " : (reconfigured) $gcc_record_arguments" ]; then
-+		gcc_config_arguments="$gcc_config_arguments : (reconfigured) $gcc_record_arguments"
- 	fi
- else
--	gcc_config_arguments="$TOPLEVEL_CONFIGURE_ARGUMENTS"
-+	gcc_config_arguments="$gcc_record_arguments"
- fi
- 
- # Double all backslashes and backslash all quotes to turn
-@@ -2596,6 +2601,12 @@
- else
-   target_header_dir=${native_system_header_dir}
- fi
-+
-+INSTALL_SYSTEM_HEADER_DIR='$(SYSTEM_HEADER_DIR)'
-+if test "x$AROS_GCC_RELEASE_LAYOUT" = xyes; then
-+  INSTALL_SYSTEM_HEADER_DIR='$${sysroot_headers_suffix}$(NATIVE_SYSTEM_HEADER_DIR)'
-+fi
-+AC_SUBST(INSTALL_SYSTEM_HEADER_DIR)
- 
- # If this is a cross-compiler that does not
- # have its own set of headers then define
-diff -ruN gcc-16.2.0/gcc/configure gcc-16.2.0.aros/gcc/configure
---- gcc-16.2.0/gcc/configure
-+++ gcc-16.2.0.aros/gcc/configure
-@@ -781,1 +781,2 @@
--BUILD_SYSTEM_HEADER_DIR
-+BUILD_SYSTEM_HEADER_DIR
-+INSTALL_SYSTEM_HEADER_DIR
-@@ -13356,12 +13357,17 @@
--# Compile in configure arguments.
--if test -f configargs.h ; then
--	# Being re-configured.
--	gcc_config_arguments=`grep configuration_arguments configargs.h | sed -e 's/.*"\([^"]*\)".*/\1/'`
--	gcc_reconf_arguments=`echo "$gcc_config_arguments" | sed -e 's/^.*\( : (reconfigured) .*$\)/\1/'`
--	if [ "$gcc_reconf_arguments" != " : (reconfigured) $TOPLEVEL_CONFIGURE_ARGUMENTS" ]; then
--		gcc_config_arguments="$gcc_config_arguments : (reconfigured) $TOPLEVEL_CONFIGURE_ARGUMENTS"
--	fi
--else
--	gcc_config_arguments="$TOPLEVEL_CONFIGURE_ARGUMENTS"
--fi
--
-+# Compile in configure arguments.
-+gcc_record_arguments=$TOPLEVEL_CONFIGURE_ARGUMENTS
-+if test "x$AROS_GCC_RELEASE_LAYOUT" = xyes; then
-+	gcc_record_arguments=`printf '%sX' "$gcc_record_arguments" | $AWK -f "$srcdir/aros-config-record.awk"` || as_fn_error $? "cannot normalize AROS release configuration arguments" "$LINENO" 5
-+	gcc_record_arguments=${gcc_record_arguments%X}
-+fi
-+if test -f configargs.h ; then
-+	# Being re-configured.
-+	gcc_config_arguments=`grep configuration_arguments configargs.h | sed -e 's/.*"\([^"]*\)".*/\1/'`
-+	gcc_reconf_arguments=`echo "$gcc_config_arguments" | sed -e 's/^.*\( : (reconfigured) .*$\)/\1/'`
-+	if [ "$gcc_reconf_arguments" != " : (reconfigured) $gcc_record_arguments" ]; then
-+		gcc_config_arguments="$gcc_config_arguments : (reconfigured) $gcc_record_arguments"
-+	fi
-+else
-+	gcc_config_arguments="$gcc_record_arguments"
-+fi
-+
-@@ -15310,3 +15316,8 @@
--  target_header_dir=${native_system_header_dir}
--fi
--
-+  target_header_dir=${native_system_header_dir}
-+fi
-+
-+INSTALL_SYSTEM_HEADER_DIR='$(SYSTEM_HEADER_DIR)'
-+if test "x$AROS_GCC_RELEASE_LAYOUT" = xyes; then
-+  INSTALL_SYSTEM_HEADER_DIR='$${sysroot_headers_suffix}$(NATIVE_SYSTEM_HEADER_DIR)'
-+fi
-+
-diff -ruN gcc-16.2.0/gcc/Makefile.in gcc-16.2.0.aros/gcc/Makefile.in
---- gcc-16.2.0/gcc/Makefile.in
-+++ gcc-16.2.0.aros/gcc/Makefile.in
-@@ -580,1 +580,2 @@
--SYSTEM_HEADER_DIR = `echo @SYSTEM_HEADER_DIR@ | sed -e :a -e 's,[^/]*/\.\.\/,,' -e ta`
-+SYSTEM_HEADER_DIR = `echo @SYSTEM_HEADER_DIR@ | sed -e :a -e 's,[^/]*/\.\.\/,,' -e ta`
-+INSTALL_SYSTEM_HEADER_DIR = @INSTALL_SYSTEM_HEADER_DIR@
-@@ -2514,2 +2515,7 @@
--	echo "$(LINKER) $(ALL_LINKERFLAGS) $(LDFLAGS)" > checksum-options.tmp \
--	&& $(srcdir)/../move-if-change checksum-options.tmp checksum-options
-+	echo "$(LINKER) $(ALL_LINKERFLAGS) $(LDFLAGS)" > checksum-options.raw \
-+	&& if test "x$$AROS_GCC_RELEASE_LAYOUT" = xyes; then \
-+	  test -n "$$AROS_GCC_RELEASE_CHECKSUM_HELPER" \
-+	  && $(AWK) -f "$$AROS_GCC_RELEASE_CHECKSUM_HELPER" checksum-options.raw \
-+	       > checksum-options.tmp; \
-+	else cp checksum-options.raw checksum-options.tmp; fi \
-+	&& $(srcdir)/../move-if-change checksum-options.tmp checksum-options
-@@ -4543,1 +4549,1 @@
--		echo 'SYSTEM_HEADER_DIR="'"$(SYSTEM_HEADER_DIR)"'"' \
-+		echo 'SYSTEM_HEADER_DIR="'"$(INSTALL_SYSTEM_HEADER_DIR)"'"' \
-diff -ruN gcc-16.2.0/libcody/Makefile.in gcc-16.2.0.aros/libcody/Makefile.in
---- gcc-16.2.0/libcody/Makefile.in
-+++ gcc-16.2.0.aros/libcody/Makefile.in
-@@ -138,1 +138,12 @@
--CXXFLAGS/fatal.cc = -DSRCDIR='"$(srcdir)"'
-+ifeq ($(AROS_GCC_RELEASE_LAYOUT),yes)
-+aros_cody_shell_quote = '$(subst ','\'',$(1))'
-+AROS_CODY_MAPPED_SRCDIR := $(shell test -n "$$AROS_GCC_RELEASE_CODY_SRCDIR_HELPER" \
-+  && test -r "$$AROS_GCC_RELEASE_CODY_SRCDIR_HELPER" \
-+  && env AROS_GCC_RELEASE_CODY_SRCDIR=$(call aros_cody_shell_quote,$(srcdir)) awk -f "$$AROS_GCC_RELEASE_CODY_SRCDIR_HELPER" </dev/null)
-+ifeq ($(strip $(AROS_CODY_MAPPED_SRCDIR)),)
-+$(error unable to map libcody SRCDIR for release layout)
-+endif
-+CXXFLAGS/fatal.cc = -DSRCDIR='"$(AROS_CODY_MAPPED_SRCDIR)"'
-+else
-+CXXFLAGS/fatal.cc = -DSRCDIR='"$(srcdir)"'
-+endif
-diff -ruN gcc-16.2.0/fixincludes/configure.ac gcc-16.2.0.aros/fixincludes/configure.ac
---- gcc-16.2.0/fixincludes/configure.ac
-+++ gcc-16.2.0.aros/fixincludes/configure.ac
-@@ -128,1 +128,8 @@
--AC_CONFIG_HEADERS(config.h, [echo timestamp > stamp-h])
-+aros_release_layout=no
-+if test "x$AROS_GCC_RELEASE_LAYOUT" = xyes; then
-+  aros_release_layout=yes
-+  AC_DEFINE([AROS_GCC_RELEASE_LAYOUT], [1], [Use SDK-neutral fixed-header provenance.])
-+fi
-+AC_SUBST(aros_release_layout)
-+
-+AC_CONFIG_HEADERS(config.h, [echo timestamp > stamp-h])
-diff -ruN gcc-16.2.0/fixincludes/configure gcc-16.2.0.aros/fixincludes/configure
---- gcc-16.2.0/fixincludes/configure
-+++ gcc-16.2.0.aros/fixincludes/configure
-@@ -622,1 +622,2 @@
--ac_subst_vars='LTLIBOBJS
-+ac_subst_vars='aros_release_layout
-+LTLIBOBJS
-@@ -5497,1 +5498,7 @@
--ac_config_headers="$ac_config_headers config.h"
-+aros_release_layout=no
-+if test "x$AROS_GCC_RELEASE_LAYOUT" = xyes; then
-+  aros_release_layout=yes
-+  printf "%s\n" "#define AROS_GCC_RELEASE_LAYOUT 1" >>confdefs.h
-+fi
-+
-+ac_config_headers="$ac_config_headers config.h"
-diff -ruN gcc-16.2.0/fixincludes/config.h.in gcc-16.2.0.aros/fixincludes/config.h.in
---- gcc-16.2.0/fixincludes/config.h.in
-+++ gcc-16.2.0.aros/fixincludes/config.h.in
-@@ -253,0 +254,3 @@
-+
-+/* Use SDK-neutral fixed-header provenance. */
-+#undef AROS_GCC_RELEASE_LAYOUT
-diff -ruN gcc-16.2.0/fixincludes/fixincl.c gcc-16.2.0.aros/fixincludes/fixincl.c
---- gcc-16.2.0/fixincludes/fixincl.c
-+++ gcc-16.2.0.aros/fixincludes/fixincl.c
-@@ -526,1 +526,5 @@
--           : pz_input_dir,
-+#ifdef AROS_GCC_RELEASE_LAYOUT
-+           : "/aros-sdk/include",
-+#else
-+           : pz_input_dir,
-+#endif
-diff -ruN gcc-16.2.0/fixincludes/mkheaders.in gcc-16.2.0.aros/fixincludes/mkheaders.in
---- gcc-16.2.0/fixincludes/mkheaders.in
-+++ gcc-16.2.0.aros/fixincludes/mkheaders.in
-@@ -71,1 +71,24 @@
--libexecdir=@libexecdir@
-+libexecdir=@libexecdir@
-+if test "@aros_release_layout@" = yes; then
-+  case "$prefix" in
-+    /) echo 'mkheaders: compiler prefix must not be the filesystem root' >&2; exit 1 ;;
-+    /*) ;;
-+    *) echo 'mkheaders: an absolute compiler prefix is required' >&2; exit 1 ;;
-+  esac
-+  case "$isysroot" in
-+    /) echo 'mkheaders: SDK root must not be the filesystem root' >&2; exit 1 ;;
-+    /*) ;;
-+    *) echo 'mkheaders: an explicit absolute SDK root is required' >&2; exit 1 ;;
-+  esac
-+  prefix=`CDPATH='' cd -P "$prefix" && pwd -P` || exit 1
-+  case "$prefix" in *[!/]*) ;; *) echo 'mkheaders: compiler prefix resolves to the filesystem root' >&2; exit 1 ;; esac
-+  if test ! -d "$isysroot/include"; then
-+    echo 'mkheaders: SDK include directory is missing' >&2
-+    exit 1
-+  fi
-+  isysroot=`CDPATH='' cd -P "$isysroot" && pwd -P` || exit 1
-+  case "$isysroot" in *[!/]*) ;; *) echo 'mkheaders: SDK root resolves to the filesystem root' >&2; exit 1 ;; esac
-+  exec_prefix=$prefix
-+  libdir=$prefix/lib
-+  libexecdir=$prefix/libexec
-+fi
-@@ -82,1 +105,1 @@
--cd ${itoolsdir}
-+cd "${itoolsdir}" || exit 1
-@@ -83,1 +106,1 @@
--rm -rf ${incdir}/*
-+rm -rf "${incdir}"/*

@@ -23,10 +23,6 @@
 
 #include <proto/dos.h>
 
-#if defined(__AROS__) && defined(WM_LIFECYCLE_DIAGNOSTICS)
-#include <aros/debug.h>
-#endif
-
 #ifdef MUI_GUI
 #include <proto/exec.h>
 int start_gui(struct wpa_global *global);
@@ -49,7 +45,7 @@ typedef LONG PINT;
 #endif
 
 static const TEXT template[] = "DEVICE/A,UNIT/K/N,CONFIG/K,VERBOSE/S,NOGUI/S";
-const TEXT version_string[] = "$VER: WirelessManager 1.8 (29.11.2025)";
+const TEXT version_string[] = "$VER: WirelessManager 1.9 (11.12.2026)";
 static const TEXT config_file_name[] = "ENV:Sys/Wireless.prefs";
 
 
@@ -75,10 +71,6 @@ int main(int argc, char *argv[])
 
 	if (os_program_init())
 		return -1;
-
-#if defined(__AROS__) && defined(WM_LIFECYCLE_DIAGNOSTICS)
-	bug("[WiFiWM] s=100\n");
-#endif
 
 	os_memset(&params, 0, sizeof(params));
 	params.wpa_debug_level = MSG_INFO;
@@ -139,22 +131,10 @@ int main(int argc, char *argv[])
 		exitcode = start_gui(global);
 #endif
 
-	if (exitcode == 0) {
-#if defined(__AROS__) && defined(WM_LIFECYCLE_DIAGNOSTICS)
-		bug("[WiFiWM] s=101\n");
-#endif
+	if (exitcode == 0)
 		exitcode = wpa_supplicant_run(global);
-	}
-
-#if defined(__AROS__) && defined(WM_LIFECYCLE_DIAGNOSTICS)
-	bug("[WiFiWM] s=102\n");
-#endif
 
 	wpa_supplicant_deinit(global);
-
-#if defined(__AROS__) && defined(WM_LIFECYCLE_DIAGNOSTICS)
-	bug("[WiFiWM] s=103\n");
-#endif
 
 out:
 	os_free(ifaces);

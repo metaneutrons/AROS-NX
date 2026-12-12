@@ -46,8 +46,8 @@ OOP_Object *P4I2C__Root__New(OOP_Class *cl, OOP_Object *o,
     scl = GetTagData(aHidd_I2C_ESP32P4_SCL, (IPTR)-1, msg->attrList);
     hz = GetTagData(aHidd_I2C_ESP32P4_Speed, 100000, msg->attrList);
 
-    if (port >= P4I2C_PORTS || sda > P4I2C_MAX_GPIO || scl > P4I2C_MAX_GPIO
-        || sda == scl || hz < 1000 || hz > 400000)
+    if (port >= P4I2C_PORTS || sda > P4_I2C_MAX_GPIO || scl > P4_I2C_MAX_GPIO
+        || sda == scl || hz < P4_I2C_MIN_HZ || hz > P4_I2C_MAX_HZ)
     {
         bug("[P4I2C] refused: port %ld, SDA %ld, SCL %ld, %ld Hz\n",
             (LONG)port, (LONG)sda, (LONG)scl, (LONG)hz);
@@ -55,12 +55,20 @@ OOP_Object *P4I2C__Root__New(OOP_Class *cl, OOP_Object *o,
     }
     ctrl = &psd->ctrl[port];
 
-    /* The matrix routes one controller to one pair of pads; a second pair
-       would leave the first still wired to the controller's output. */
+    /* The matrix routing persists after the last user has closed the bus.
+       Reserve those pins for this controller until the system restarts. */
     ObtainSemaphore(&psd->objLock);
-    if (ctrl->users && (ctrl->sda != sda || ctrl->scl != scl))
+    if ((ctrl->users || ctrl->routed) && (ctrl->sda != sda || ctrl->scl != scl))
         taken = TRUE;
-    else
+    for (unsigned int i = 0; i < P4I2C_PORTS && !taken; ++i)
+    {
+        const struct p4i2c_ctrl *other = &psd->ctrl[i];
+        if (other != ctrl && (other->users || other->routed) &&
+            (other->sda == sda || other->sda == scl ||
+             other->scl == sda || other->scl == scl))
+            taken = TRUE;
+    }
+    if (!taken)
     {
         ctrl->sda = (UBYTE)sda;
         ctrl->scl = (UBYTE)scl;
@@ -68,11 +76,7 @@ OOP_Object *P4I2C__Root__New(OOP_Class *cl, OOP_Object *o,
     }
     ReleaseSemaphore(&psd->objLock);
     if (taken)
-    {
-        bug("[P4I2C] %s is on pads %u/%u; refused %ld/%ld\n", ctrl->name,
-            ctrl->sda, ctrl->scl, (LONG)sda, (LONG)scl);
         return NULL;
-    }
 
     /* The base class keeps the name pointer, so hand it the driver's. */
     superTags[0].ti_Tag  = aHidd_I2C_Name;
@@ -142,7 +146,7 @@ VOID P4I2C__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)
             *msg->storage = data->hz;
             return;
         case aoHidd_I2C_ESP32P4_LastResult:
-            *msg->storage = (IPTR)data->last;
+            *msg->storage = (IPTR)__atomic_load_n(&data->last, __ATOMIC_RELAXED);
             return;
         }
     }
@@ -151,22 +155,27 @@ VOID P4I2C__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)
 
 /* With ctrl->lock held: program the controller for this object if the
    last transfer left it for another rate, or never programmed it. */
-static BOOL p4i2c_select(struct p4i2c_busdata *data)
+static int p4i2c_select(struct p4i2c_staticdata *psd, struct p4i2c_busdata *data)
 {
     struct p4i2c_ctrl *ctrl = data->ctrl;
+    int result = P4_I2C_NOTREADY;
 
-    if (ctrl->hw.ready && ctrl->hz == data->hz)
-        return TRUE;
-    if (!p4i2c_init(&ctrl->hw, data->port, ctrl->sda, ctrl->scl, data->hz))
+    if (ctrl->hw.ready && ctrl->hw.bus_hz == data->hz)
+        return P4_I2C_OK;
+
+    /* Both controllers update shared SoC clock and reset registers. The
+       timebase is opened once, on demand after resident initialization. */
+    ObtainSemaphore(&psd->objLock);
+    if (ctrl->hw.ready)
+        result = p4i2c_set_speed(&ctrl->hw, data->hz);
+    else if (p4i2c_TimePrepare() &&
+             p4i2c_init(&ctrl->hw, data->port, ctrl->sda, ctrl->scl, data->hz))
     {
-        bug("[P4I2C] %s: cannot program %lu Hz\n", ctrl->name,
-            (ULONG)data->hz);
-        return FALSE;
+        ctrl->routed = TRUE;
+        result = P4_I2C_OK;
     }
-    ctrl->hz = data->hz;
-    D(bug("[P4I2C] %s programmed, pads %u/%u, %lu Hz\n", ctrl->name,
-          ctrl->sda, ctrl->scl, (ULONG)data->hz);)
-    return TRUE;
+    ReleaseSemaphore(&psd->objLock);
+    return result;
 }
 
 /*
@@ -174,35 +183,48 @@ static BOOL p4i2c_select(struct p4i2c_busdata *data)
  * write or the plain read.  hidd.i2c carries the address in wire form;
  * the transport wants the 7-bit address and adds the R/W bit itself.
  */
+/* AROS carries the address in wire form. Reserved encodings, including
+ * the first byte of a ten-bit address, are outside this controller API. */
+static BOOL p4i2c_address_supported(IPTR address)
+{
+    return address >= 0x10 && address <= 0xef;
+}
+
 BOOL P4I2C__Hidd_I2C__WriteRead(OOP_Class *cl, OOP_Object *o,
                                 struct pHidd_I2C_WriteRead *msg)
 {
     struct p4i2c_busdata *data = OOP_INST_DATA(cl, o);
-    IPTR address = 0;
+    IPTR address = (IPTR)-1;
     int result;
 
     if (msg->device)
         OOP_GetAttr(msg->device, aHidd_I2CDevice_Address, &address);
+    if (!p4i2c_address_supported(address) ||
+        (msg->writeLength && !msg->writeBuffer) ||
+        (msg->readLength && !msg->readBuffer))
+    {
+        __atomic_store_n(&data->last, P4_I2C_INVALID, __ATOMIC_RELAXED);
+        return FALSE;
+    }
     if (msg->writeLength > P4_I2C_MAX_WRITE
         || msg->readLength > P4_I2C_MAX_READ)
     {
-        data->last = P4_I2C_TOOLONG;
+        __atomic_store_n(&data->last, P4_I2C_TOOLONG, __ATOMIC_RELAXED);
         return FALSE;
     }
 
     ObtainSemaphore(&data->ctrl->lock);
-    result = p4i2c_select(data)
-           ? p4i2c_transfer(&data->ctrl->hw,
-                            (unsigned int)((address >> 1) & 0x7f),
-                            msg->writeBuffer, msg->writeLength,
-                            msg->readBuffer, msg->readLength)
-           : P4_I2C_NOTREADY;
+    result = p4i2c_select(PSD(cl), data);
+    if (result == P4_I2C_OK)
+        result = p4i2c_transfer(&data->ctrl->hw,
+                                (unsigned int)(address >> 1),
+                                msg->writeBuffer, msg->writeLength,
+                                msg->readBuffer, msg->readLength);
+    __atomic_store_n(&data->last, result, __ATOMIC_RELAXED);
     ReleaseSemaphore(&data->ctrl->lock);
-
-    data->last = result;
     D(if (result != P4_I2C_OK)
           bug("[P4I2C] %s: %02lx w%lu r%lu: %s\n", data->ctrl->name,
-              (ULONG)((address >> 1) & 0x7f), (ULONG)msg->writeLength,
+              (ULONG)(address >> 1), (ULONG)msg->writeLength,
               (ULONG)msg->readLength, p4i2c_result_name(result));)
     return result == P4_I2C_OK;
 }
@@ -213,14 +235,18 @@ BOOL P4I2C__Hidd_I2C__ProbeAddress(OOP_Class *cl, OOP_Object *o,
     struct p4i2c_busdata *data = OOP_INST_DATA(cl, o);
     int result;
 
+    if (!p4i2c_address_supported(msg->address))
+    {
+        __atomic_store_n(&data->last, P4_I2C_INVALID, __ATOMIC_RELAXED);
+        return FALSE;
+    }
     ObtainSemaphore(&data->ctrl->lock);
-    result = p4i2c_select(data)
-           ? p4i2c_probe(&data->ctrl->hw,
-                         (unsigned int)((msg->address >> 1) & 0x7f))
-           : P4_I2C_NOTREADY;
+    result = p4i2c_select(PSD(cl), data);
+    if (result == P4_I2C_OK)
+        result = p4i2c_probe(&data->ctrl->hw,
+                             (unsigned int)(msg->address >> 1));
+    __atomic_store_n(&data->last, result, __ATOMIC_RELAXED);
     ReleaseSemaphore(&data->ctrl->lock);
-
-    data->last = result;
     return result == P4_I2C_OK;
 }
 

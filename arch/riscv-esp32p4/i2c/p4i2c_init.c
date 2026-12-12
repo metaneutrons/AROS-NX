@@ -5,7 +5,7 @@
     Desc: Library housekeeping for the ESP32-P4 i2c bus driver.
 
     The two controllers are fixed and known, so there is nothing to
-    discover: init prepares their locks and the timebase, and the class
+    discover: init prepares their locks, and the class
     in p4i2c_class.c makes bus objects for them on request.  The
     hardware is touched only by the first transfer, because the base
     class opens timer.device in its New() and the board code decides
@@ -50,12 +50,6 @@ static int P4I2C_Init(LIBBASETYPEPTR LIBBASE)
     if (!psd->utilityBase)
         return FALSE;
 
-    if (!p4i2c_TimePrepare())
-    {
-        bug("[P4I2C] no platform timer for this kernel; not loading\n");
-        return FALSE;
-    }
-
     psd->hiddAB = OOP_ObtainAttrBase(IID_Hidd);
     psd->hiddI2CAB = OOP_ObtainAttrBase(IID_Hidd_I2C);
     psd->hiddI2CDeviceAB = OOP_ObtainAttrBase(IID_Hidd_I2CDevice);
@@ -63,7 +57,15 @@ static int P4I2C_Init(LIBBASETYPEPTR LIBBASE)
     if (!psd->hiddAB || !psd->hiddI2CAB || !psd->hiddI2CDeviceAB
         || !psd->hiddI2CESP32P4AB)
     {
-        bug("[P4I2C] %s: ObtainAttrBases failed\n", __func__);
+        if (psd->hiddI2CESP32P4AB)
+            OOP_ReleaseAttrBase(IID_Hidd_I2C_ESP32P4);
+        if (psd->hiddI2CDeviceAB)
+            OOP_ReleaseAttrBase(IID_Hidd_I2CDevice);
+        if (psd->hiddI2CAB)
+            OOP_ReleaseAttrBase(IID_Hidd_I2C);
+        if (psd->hiddAB)
+            OOP_ReleaseAttrBase(IID_Hidd);
+        CloseLibrary(psd->utilityBase);
         return FALSE;
     }
 

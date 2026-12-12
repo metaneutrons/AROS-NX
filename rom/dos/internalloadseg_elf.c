@@ -34,15 +34,9 @@
 #define ELF_MODULE_ARENA 1
 #endif
 
-struct hunk
-{
-    ULONG size;
-    BPTR  next;
-    char  data[0];
-} __attribute__((packed));
-
-#define BPTR2HUNK(bptr) ((struct hunk *)((char *)bptr - offsetof(struct hunk, next)))
-#define HUNK2BPTR(hunk) MKBADDR(&hunk->next)
+/* ELF hunks are ordinary DOS segments - the layout lives in dos/bptr.h */
+#define BPTR2HUNK(link) AROS_SEG_FROMLINK(link)
+#define HUNK2BPTR(hunk) AROS_SEG_TOBPTR(hunk)
 
 #define LOADSEG_SMALL_READ  4096 /* Size adjusted by profiling in Callgrind */
 
@@ -60,6 +54,57 @@ struct SRBuffer
     ULONG   srb_Len;
     APTR    srb_Buffer;
 };
+
+#if defined(DOS_VERIFYLOADS)
+/*
+ * With load verification on, a block just read is read again into scratch
+ * memory and the two are compared; on a difference the block is read once
+ * more and compared with the scratch copy, until two reads agree. Reads that
+ * never agree fail the load.
+ */
+static int elf_verify_block
+(
+    BPTR               file,
+    ULONG              offset,
+    APTR               buffer,
+    ULONG              size,
+    SIPTR              *funcarray,
+    struct DosLibrary  *DOSBase
+)
+{
+    UBYTE *again;
+    int tries;
+
+    if (!VERIFY_LOADS(DOSBase) || size == 0)
+        return 0;
+    again = ilsAllocMem(size, MEMF_ANY);
+    if (!again)
+        return 0;
+    for (tries = 0; tries < 4; tries++)
+    {
+        APTR into = (tries & 1) ? buffer : (APTR)again;
+
+        if (ilsSeek(file, offset, OFFSET_BEGINNING) < 0 || read_block(file, into, size, funcarray, DOSBase))
+            break;
+        if (!memcmp(buffer, again, size))
+        {
+            if (tries)
+                bug("[DOS] loader: block of %lu bytes at %lu agreed after %d extra reads\n",
+                    (unsigned long)size, (unsigned long)offset, tries + 1);
+            ilsFreeMem(again, size);
+            return 0;
+        }
+        bug("[DOS] loader: block of %lu bytes at %lu differs between reads\n",
+            (unsigned long)size, (unsigned long)offset);
+    }
+    ilsFreeMem(again, size);
+    if (DOSBase)
+        SetIoErr(ERROR_BAD_HUNK);
+    return 1;
+}
+#else
+#define elf_verify_block(file, offset, buffer, size, funcarray, DOSBase) 0
+#endif
 
 static int elf_read_block
 (
@@ -121,13 +166,17 @@ static int elf_read_block
             srb->srb_Len = total;
             if (total < size)
                 return 1;
+            if (elf_verify_block(file, offset, srb->srb_Buffer, total, funcarray, DOSBase))
+                return 1;
 
             /* Re-read, now srb will be used */
             return elf_read_block(file, offset, buffer, size, funcarray, srb, DOSBase);
         }
         else
         {
-            return read_block(file, buffer, size, funcarray, DOSBase);
+            if (read_block(file, buffer, size, funcarray, DOSBase))
+                return 1;
+            return elf_verify_block(file, offset, buffer, size, funcarray, DOSBase);
         }
     }
 }
@@ -239,7 +288,7 @@ static int load_header(BPTR file, struct elfheader *eh, SIPTR *funcarray, struct
    hunk structure, plus the size of the alignment (if necessary). */
 static ULONG elf_hunk_size(struct sheader *sh, BOOL do_align)
 {
-    ULONG hunk_size = sh->size + sizeof(struct hunk);
+    ULONG hunk_size = sh->size + AROS_SEG_HEADER;
 
     if (do_align)
     {
@@ -267,7 +316,7 @@ static int __attribute__ ((noinline)) load_hunk
     struct DosLibrary   *DOSBase
 )
 {
-    struct hunk *hunk;
+    struct AROSSegment *hunk;
     ULONG  hunk_size;
     ULONG  memflags = extra_memflags;
 
@@ -281,16 +330,26 @@ static int __attribute__ ((noinline)) load_hunk
 
         nameext = strrchr(strtab + sh->name, '.');
         if (nameext) {
-            if (strcmp(nameext, ".MEMF_CHIP")==0) {
-                memflags |= MEMF_CHIP;
-            } else if (strcmp(nameext, ".MEMF_LOCAL")==0) {
-                memflags |= MEMF_LOCAL;
-            } else if (strcmp(nameext, ".MEMF_KICK")==0) {
-                memflags |= MEMF_KICK;
-            } else if (strcmp(nameext, ".MEMF_FAST")==0) {
-                memflags |= MEMF_FAST;
-            } else if (strcmp(nameext, ".MEMF_PUBLIC")==0) {
-                memflags |= MEMF_PUBLIC;
+            /* Section name suffixes that choose the kind of memory */
+            static const struct
+            {
+                const char *suffix;
+                UWORD       memflag;
+            } memsuffixes[] =
+            {
+                { ".MEMF_CHIP",   MEMF_CHIP   },
+                { ".MEMF_LOCAL",  MEMF_LOCAL  },
+                { ".MEMF_KICK",   MEMF_KICK   },
+                { ".MEMF_FAST",   MEMF_FAST   },
+                { ".MEMF_PUBLIC", MEMF_PUBLIC },
+            };
+            int n;
+
+            for (n = 0; n < sizeof(memsuffixes) / sizeof(memsuffixes[0]); n++) {
+                if (strcmp(nameext, memsuffixes[n].suffix)==0) {
+                    memflags |= memsuffixes[n].memflag;
+                    break;
+                }
             }
         }
     }
@@ -304,19 +363,19 @@ static int __attribute__ ((noinline)) load_hunk
         /* Carve the hunk out of the module's arena. The stored size of 0
            makes ilsFreeVec() skip this node on UnLoadSeg(); the memory
            belongs to the container hunk linked at the end of the chain. */
-        hunk = (struct hunk *)AROS_ROUNDUP2((IPTR)*arena_cur, AROS_WORSTALIGN);
+        hunk = (struct AROSSegment *)AROS_ROUNDUP2((IPTR)*arena_cur, AROS_WORSTALIGN);
         *arena_cur = (UBYTE *)hunk + hunk_size;
-        hunk->next = 0;
-        hunk->size = 0;
+        hunk->seg_Next = 0;
+        hunk->seg_Size = 0;
     }
     else
         hunk = ilsAllocMem(hunk_size, memflags | MEMF_PUBLIC | (sh->type == SHT_NOBITS ? MEMF_CLEAR : 0));
 
     if (hunk)
     {
-        hunk->next = 0;
+        hunk->seg_Next = 0;
         if (!arena_cur)
-            hunk->size = hunk_size;
+            hunk->seg_Size = hunk_size;
 
         /* In case we are required to honour alignment, and If this section contains
            executable code, create a trampoline to its beginning, so that even if the
@@ -328,23 +387,23 @@ static int __attribute__ ((noinline)) load_hunk
             {
                 sh->addr = (char *)AROS_ROUNDUP2
                 (
-                    (IPTR)hunk->data + sizeof(struct FullJumpVec), sh->addralign
+                    (IPTR)hunk->seg_Data + sizeof(struct FullJumpVec), sh->addralign
                 );
-                __AROS_SET_FULLJMP((struct FullJumpVec *)hunk->data, sh->addr);
+                __AROS_SET_FULLJMP((struct FullJumpVec *)hunk->seg_Data, sh->addr);
             }
             else
-                sh->addr = (char *)AROS_ROUNDUP2((IPTR)hunk->data, sh->addralign);
+                sh->addr = (char *)AROS_ROUNDUP2((IPTR)hunk->seg_Data, sh->addralign);
         }
         else
-            sh->addr = hunk->data;
+            sh->addr = hunk->seg_Data;
 
         /* Link the previous one with the new one */
-        BPTR2HUNK(*next_hunk_ptr)->next = HUNK2BPTR(hunk);
+        BPTR2HUNK(*next_hunk_ptr)->seg_Next = HUNK2BPTR(hunk);
 
-        D(bug("[dos] hunk @ %p, size=%08x, addr @ %p\n", hunk, hunk->size, sh->addr));
+        D(bug("[dos] hunk @ %p, size=%08x, addr @ %p\n", hunk, hunk->seg_Size, sh->addr));
 
         /* Update the pointer to the previous one, which is now the current one */
-        *next_hunk_ptr = (APTR)((IPTR)hunk + offsetof(struct hunk, next));
+        *next_hunk_ptr = (APTR)((IPTR)hunk + AROS_SEG_PREFIX);
 
         if (sh->type != SHT_NOBITS)
             return !elf_read_block(file, sh->offset, sh->addr, sh->size, funcarray, srb, DOSBase);
@@ -407,6 +466,12 @@ static BOOL riscv_hi20_value(struct sheader *sh, struct sheader *toreloc,
         }
 
         s2 = &symtab[ELF_R_SYM(r2->info)];
+        if (s2->shindex == SHN_UNDEF)
+        {
+            /* undefined weak symbol: its auipc was made an absolute lui */
+            *hival = r2->addend;
+            return TRUE;
+        }
         if (s2->shindex == SHN_ABS)
             v = s2->value;
         else
@@ -536,22 +601,6 @@ static int relocate
                     && ELF_R_TYPE(rel->info) != R_RISCV_ALIGN
 #endif
                    ) {
-                    /*
-                     * An unresolved weak symbol has the value zero. The link
-                     * editor leaves it undefined on purpose, so refusing it
-                     * here rejects an image that is well formed.
-                     *
-                     * __aros_libreq_<base> is the case that matters: every
-                     * module's generated start file reads it weakly to compare
-                     * the library version it needs (writestart.c, and
-                     * AROS_LIBSET in aros/symbolsets.h), and only a module
-                     * using ADD2LIBS defines it. Zero is the intended answer
-                     * for "no version required".
-                     */
-                    if (ELF_S_BIND(sym->info) == STB_WEAK) {
-                        s = 0;
-                        break;
-                    }
                     bug("[ELF Loader] Undefined symbol '%s'\n",
                         (STRPTR)sh[shsymtab->link].addr + sym->name);
                     SetIoErr(ERROR_BAD_HUNK);
@@ -739,8 +788,22 @@ static int relocate
                 break;
 
             case R_PPC_REL24:
-                *p &= ~0x3fffffc;
-                *p |= (s + rel->addend - (ULONG) p) & 0x3fffffc;
+                {
+                    LONG temp = (s + rel->addend - (ULONG) p);
+                    LONG imm24 = temp >> 2;
+
+                    // temp must be 4-byte aligned, lowest 2 bits 0
+                    // range check for signed 24-bit immediate value: [-2^23, 2^23 - 1]
+                    if (temp & 3 || imm24 < -(1 << 23) || imm24 > ((1 << 23) - 1)) {
+                        kprintf("[ELF Loader] R_PPC_REL24 target misaligned or out of range\n");
+                        SetIoErr(ERROR_BAD_HUNK);
+                        return 0;
+                    }
+
+                    // insert the un-shifted immediate value at the correct position
+                    *p &= ~0x3fffffc;
+                    *p |= temp & 0x3fffffc;
+                }
                 break;
 
             case R_PPC_REL32:
@@ -974,12 +1037,25 @@ static int relocate
                 *p = (*p & 0xffe0001fu) | ((((s + rel->addend) >> 48) & 0xffff) << 5);
                 break;
 
-            /* ADRP: 21-bit page offset, split immlo (bits 29-30) / immhi (5-23) */
+            /*
+             * ADRP: 21-bit signed page offset, split immlo (bits 29-30) /
+             * immhi (5-23). The reach is +/-4GB; a PG_HI21 target outside
+             * that range must be refused rather than silently truncated.
+             * PG_HI21_NC has no overflow check by definition.
+             */
             case R_AARCH64_ADR_PREL_PG_HI21:
             case R_AARCH64_ADR_PREL_PG_HI21_NC:
             {
-                IPTR x = (((s + rel->addend) & ~(IPTR)0xfff) - ((IPTR)p & ~(IPTR)0xfff)) >> 12;
-                *p = (*p & 0x9f00001fu) | ((x & 0x3) << 29) | (((x >> 2) & 0x7ffff) << 5);
+                SIPTR x = (SIPTR)(((s + rel->addend) & ~(IPTR)0xfff) - ((IPTR)p & ~(IPTR)0xfff)) >> 12;
+
+                if (ELF_R_TYPE(rel->info) == R_AARCH64_ADR_PREL_PG_HI21
+                    && (x < -((SIPTR)1 << 20) || x > (((SIPTR)1 << 20) - 1))) {
+                    D(bug("[ELF Loader] ADR_PREL_PG_HI21 target out of range\n"));
+                    SetIoErr(ERROR_BAD_HUNK);
+                    return 0;
+                }
+
+                *p = (*p & 0x9f00001fu) | (((ULONG)x & 0x3) << 29) | ((((ULONG)(x >> 2)) & 0x7ffff) << 5);
                 break;
             }
 
@@ -1244,7 +1320,12 @@ static int relocate
                  * bad fixup is caught here rather than as a wild jump
                  * later (an IPrefs boot crash jumped 2.4MB below
                  * .text through one of these). Silent when correct.
+                 * An undefined weak symbol is skipped: it is address 0,
+                 * out of a call's reach from RAM above 2 GB, and the
+                 * code tests the address before it ever calls it (C++
+                 * thread_local init functions give hundreds of these).
                  * Temporary - not for staging. */
+                if (sym->shindex != SHN_UNDEF)
                 {
                     SIPTR dec = (SIPTR)(LONG)(*(ULONG *)p & 0xFFFFF000) +
                                 ((SIPTR)(LONG)(*((ULONG *)p + 1) & 0xFFF00000) >> 20);
@@ -1260,6 +1341,21 @@ static int relocate
             case R_RISCV_PCREL_HI20:
             {
                 SIPTR off = s + rel->addend - (IPTR)p;
+
+                /*
+                 * An undefined weak symbol is address 0, which a module
+                 * loaded more than 2 GB up cannot reach pc-relatively:
+                 * the offset would wrap and the code's NULL test would
+                 * see a wild address. Address it absolutely instead, as
+                 * GNU ld does - auipc rd becomes lui rd - and the paired
+                 * LO12 then adds to that absolute base.
+                 */
+                if (sym->shindex == SHN_UNDEF)
+                {
+                    *(ULONG *)p = (*(ULONG *)p & 0x00000F80) | 0x37 |
+                                  ((rel->addend + 0x800) & 0xFFFFF000);
+                    break;
+                }
 
                 *(ULONG *)p = (*(ULONG *)p & 0x00000FFF) |
                               ((off + 0x800) & 0xFFFFF000);
@@ -1724,7 +1820,7 @@ static BPTR load_seg_elf_int
 
     if (arena_size)
     {
-        arena_size += sizeof(struct hunk) + AROS_WORSTALIGN;
+        arena_size += AROS_SEG_HEADER + AROS_WORSTALIGN;
 
         arena = ilsAllocMem(arena_size,
             arena_flags | MEMF_PUBLIC | MEMF_CLEAR | (force31 ? MEMF_31BIT : 0));
@@ -1744,7 +1840,7 @@ static BPTR load_seg_elf_int
         if (arena)
         {
             /* Leave room for the container hunk at the start */
-            arena_cursor = arena + sizeof(struct hunk);
+            arena_cursor = arena + AROS_SEG_HEADER;
         }
     }
 #endif
@@ -1782,13 +1878,13 @@ static BPTR load_seg_elf_int
     {
         /* Link the arena's container hunk as the last segment; freeing it
            on unload releases the whole module. */
-        struct hunk *cont = (struct hunk *)arena;
+        struct AROSSegment *cont = (struct AROSSegment *)arena;
 
-        cont->size = arena_size;
-        cont->next = 0;
+        cont->seg_Size = arena_size;
+        cont->seg_Next = 0;
         /* next_hunk_ptr points at the last hunk's next field */
         *next_hunk_ptr = HUNK2BPTR(cont);
-        next_hunk_ptr = (BPTR *)((IPTR)cont + offsetof(struct hunk, next));
+        next_hunk_ptr = (BPTR *)((IPTR)cont + AROS_SEG_PREFIX);
         arena = NULL; /* now owned by the seg list */
     }
     else if (arena)
@@ -1806,8 +1902,10 @@ static BPTR load_seg_elf_int
          * Accept both SHT_REL and SHT_RELA: the actual section type produced by
          * a given toolchain is not fixed (e.g. clang/lld emits SHT_REL for ARM
          * 32-bit while some gcc builds emit SHT_RELA).
+         * An empty relocation section is valid ELF and has nothing to apply;
+         * skip it, as load_block() can't allocate a block of size 0.
          */
-        if ((sh[i].type == SHT_REL || sh[i].type == SHT_RELA) && sh[sh[i].info].addr)
+        if ((sh[i].type == SHT_REL || sh[i].type == SHT_RELA) && sh[i].size && sh[sh[i].info].addr)
         {
             sh[i].addr = load_block(file, sh[i].offset, sh[i].size, funcarray, &srb, DOSBase);
             if (!sh[i].addr || !relocate(&eh, sh, i, symtab_shndx, reloc_out_of_range, DOSBase))
@@ -1845,29 +1943,29 @@ end:
 
     while (curr)
     {
-        struct hunk *hunk = BPTR2HUNK(BADDR(curr));
+        struct AROSSegment *hunk = BPTR2HUNK(BADDR(curr));
 
 #if defined(DOCACHECLEAR)
         /* Clear the caches to let the CPU see the new data and instructions. */
-        ils_ClearCache(hunk->data, hunk->size, CACRF_ClearD | CACRF_ClearI);
+        ils_ClearCache(hunk->seg_Data, hunk->seg_Size, CACRF_ClearD | CACRF_ClearI);
 #endif
 #if defined(__AROSPLATFORM_WXSEG__)
         /*
          * Executable hunks were served by KrnAllocPages() as read/write pages
          * outside any MemHeader (TypeOfMem() == 0, as in LoadSeg's FreeFunc
          * and UnLoadSeg). Now that they are populated and relocated, flip
-         * them to read/execute. The base is the hunk itself, not hunk->data:
+         * them to read/execute. The base is the hunk itself, not hunk->seg_Data:
          * the page-granular mapping starts at the struct.
          */
-        if (hunk->size && TypeOfMem(hunk) == 0)
+        if (hunk->seg_Size && TypeOfMem(hunk) == 0)
         {
             if (!KernelBase)
                 KernelBase = OpenResource("kernel.resource");
             if (KernelBase)
-                KrnSetProtection(hunk, hunk->size, MAP_Readable | MAP_Executable);
+                KrnSetProtection(hunk, hunk->seg_Size, MAP_Readable | MAP_Executable);
         }
 #endif
-        curr = hunk->next;
+        curr = hunk->seg_Next;
     }
 #endif
 

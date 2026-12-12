@@ -29,12 +29,6 @@ include $(GENDIR)/config/target.cfg
 include $(HOSTGENDIR)/config/host.cfg
 include $(GENDIR)/config/build.cfg
 
-# ESP32-P4 board/layout flags change object contents without changing source
-# names. Pin a real build tree before any port recipe can reuse stale objects.
-ifeq ($(AROS_TARGET_ARCH)-$(AROS_TARGET_CPU),esp32p4-riscv)
-include $(SRCDIR)/arch/riscv-esp32p4/board/build-profile.mk
-endif
-
 # Bootstrap ELF relocators cannot allocate SHN_COMMON symbols. Append the
 # feature-detected flag after USER_CFLAGS so -fcommon cannot leak into kernels.
 KERNEL_CFLAGS                += $(CFLAGS_NO_COMMON)
@@ -214,19 +208,19 @@ AROS_CXXEXTS                  := cpp cxx cc c++
 AROS_AS                       := $(TARGET_AS)
 AROS_LD                       := $(TARGET_LD)
 
-# The -T linker script for the kernel-module partial link (AROS_LD -Ur), which
-# orders each module's sections so its Resident romtag lands at the module head
-# and its End marker -- the rt_EndSkip the romtag scanner leaps to -- at the
-# module tail. Every target needs that ordering: without it the kickstart link
-# merges all the tags into one block and all the End markers into a block
-# behind it, so the first tag's rt_EndSkip skips every other module and the
-# scanner finds one resident. amiga-m68k has its own script, which folds
-# .rodata in as well.
-KERNEL_KOBJ_LDSCRIPT          := -T $(SRCDIR)/config/kobj-romtag.ld
+# Optional -T linker script for the kernel-module partial link (AROS_LD -Ur), used
+# to order each module's sections so its Resident romtag lands at the module head
+# (see arch/m68k-amiga/boot/kobj-romtag.ld). Empty for every target except
+# amiga-m68k and esp32p4-riscv, so all other builds pass the identical -Ur
+# command as before.
+KERNEL_KOBJ_LDSCRIPT          :=
 ifeq ($(AROS_TARGET_ARCH),amiga)
 ifeq ($(AROS_TARGET_CPU),m68k)
 KERNEL_KOBJ_LDSCRIPT          := -T $(SRCDIR)/arch/m68k-amiga/boot/kobj-romtag.ld
 endif
+endif
+ifeq ($(AROS_TARGET_ARCH),esp32p4)
+KERNEL_KOBJ_LDSCRIPT          := -T $(SRCDIR)/arch/riscv-esp32p4/boot/kobj-romtag.ld
 endif
 
 STRIP                         := $(TARGET_STRIP)
@@ -366,10 +360,3 @@ WILDCARD                      = $(shell cd $(SRCDIR)/$(CURDIR); for file in $(1)
 
 # Defined to quieten output..
 Q                             ?= @
-
-# Only the top-level build owns the complete host-tool barrier. Generated
-# per-directory makefiles include this configuration too, so keep the rule in
-# a separately scoped fragment to avoid recursive duplicate recipes.
-ifeq ($(realpath $(firstword $(MAKEFILE_LIST))),$(realpath $(TOP)/Makefile))
-include $(SRCDIR)/config/make-root-tools.mk
-endif

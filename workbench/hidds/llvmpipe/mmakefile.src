@@ -2,8 +2,10 @@ include $(SRCDIR)/config/aros.cfg
 include $(SRCDIR)/workbench/libs/mesa/mesa.cfg
 
 INCLUDE_FILES := $(call WILDCARD, include/*.h)
-# Link target-side LLVM archives by path. A -l lookup can pick host archives
-# from the crosstools directory before the AROS developer directory.
+# The target-side LLVM archives, by path: as -l names they would be looked
+# up through every -L in order, and TARGET_CXX_LDFLAGS puts the crosstools
+# lib directory first, which holds the host's own libLLVM*.a when the AROS
+# toolchain was built with LLVM.
 LLVM_LIBS := $(wildcard $(AROS_DEVELOPER)/lib/libLLVM*.a)
 
 USER_LDFLAGS := $(TARGET_CXX_LDFLAGS) \
@@ -32,6 +34,7 @@ USER_LDFLAGS += -Wl,--end-group
 LLVMPIPE_HIDD_FILES := \
             llvmpipe_init \
             llvmpipe_galliumclass \
+            llvmpipe_llvm_rtti \
             $(SRCDIR)/workbench/libs/mesa/emul_arosc
 
 # llvmpipe needs the target-side LLVM libraries, which are only built with the

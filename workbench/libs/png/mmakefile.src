@@ -4,20 +4,16 @@ include $(SRCDIR)/config/aros.cfg
 LIBPNGVERSION=1.6.59
 REPOSITORIES =  \
     cache:// \
-    https://downloads.sourceforge.net/project/libpng/libpng16/$(LIBPNGVERSION) \
+    http://prdownloads.sourceforge.net/libpng \
     https://download.sourceforge.net/libpng
 ARCHBASE     := libpng-$(LIBPNGVERSION)
 ARCHSUFFIX := "tar.gz"
 #PATCHSPEC := $(ARCHBASE)-aros.diff:$(ARCHBASE):-f,-p1
 ARCHSRCDIR := $(PORTSDIR)/libpng/$(ARCHBASE)
 
-# The same digest is pinned by conda-forge's libpng feedstock for 1.6.59, and the
-# archive content is identical to the pnggroup/libpng tag v1.6.59.
-ARCHCHECKSUMS := $(ARCHBASE).tar.gz=sha256:86a3e4b501f7f50e392c4e456ea158893e9a595b1c63eb88c7bb9f6cf8772dad
-
 %fetch mmake=libpng-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/libpng \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes=$(ARCHSUFFIX) \
-    checksums=$(ARCHCHECKSUMS) patches_specs=$(PATCHSPEC)
+    patches_specs=$(PATCHSPEC)
 
 %create_patch mmake=libpng-create-patch \
     archive=$(ARCHBASE) suffixes=$(ARCHSUFFIX) \

@@ -27,24 +27,16 @@
 
 #include "hardware.h"
 #include "kernel_intern.h"
-#include "tls.h"
-#if !defined(P4_CONSOLE_BACKEND_ONLY)
 #include <proto/exec.h>
 #include "console_ring.h"
 #include "console_tap.h"
-#endif
 
 #define SPIN_LIMIT      100000
 
 /* Record metadata is a diagnostic transport format, not ordinary console
  * output. Keep payload bytes unchanged by default; overflow reports below
  * remain unconditional in either mode. */
-#ifndef P4_CONSOLE_RECORD_PREFIX
 #define P4_CONSOLE_RECORD_PREFIX 0
-#endif
-#if P4_CONSOLE_RECORD_PREFIX != 0 && P4_CONSOLE_RECORD_PREFIX != 1
-#error P4_CONSOLE_RECORD_PREFIX must be 0 or 1
-#endif
 
 /* Runtime mode starts before Exec can schedule callers. Debug must never wait
  * for a USB reader: callers include input publication and locked redraws.
@@ -57,15 +49,11 @@ static volatile unsigned int console_runtime;
 static volatile unsigned long console_dropped;
 /* The sender publishes readiness only after opening its timer. Before that,
  * and if task creation fails, retain the bounded legacy output path. */
-#if !defined(P4_CONSOLE_BACKEND_ONLY) || P4_CONSOLE_USB
 static unsigned int console_sender_ready;
-#endif
 
 void krnP4ConsoleRuntime(void)
 {
-#if !defined(P4_CONSOLE_WAIT)
     __atomic_store_n(&console_runtime, 1, __ATOMIC_RELEASE);
-#endif
 }
 
 /* Direct, bounded output for a stuck hart and secondary startup. This path
@@ -81,13 +69,9 @@ void krnP4ConsoleBlocking(void)
  * The host test (tests/console_nonblocking_test.py) builds the backends
  * alone, as krnP4PutC() itself, with P4_CONSOLE_BACKEND_ONLY.
  */
-#if !defined(P4_CONSOLE_BACKEND_ONLY)
 #define CONSOLE_RAW_PUTC console_raw_putc
 static void console_raw_putc(char c);
 static void console_flush_self(void);
-#else
-#define CONSOLE_RAW_PUTC krnP4PutC
-#endif
 
 static inline uint32_t mmio_rd(uint32_t base, uint32_t off)
 {
@@ -163,7 +147,6 @@ static void usj_flush(void)
     (void)usj_wait_free(SPIN_LIMIT);
 }
 
-#if !defined(P4_CONSOLE_BACKEND_ONLY)
 /* The sender must stay single-probe even if another hart changes modes for
  * an emergency report while it owns the hardware lock. */
 static void usj_flush_nowait(void)
@@ -174,7 +157,6 @@ static void usj_flush_nowait(void)
         usj_pending = 0;
     }
 }
-#endif
 
 /*
  * Waits for the host rather than dropping. During bring-up the important
@@ -214,9 +196,7 @@ void CONSOLE_RAW_PUTC(char c)
  */
 int krnP4GetC(void)
 {
-#if !defined(P4_CONSOLE_BACKEND_ONLY)
     console_flush_self();
-#endif
     if ((!__atomic_load_n(&console_sender_ready, __ATOMIC_ACQUIRE) ||
          !__atomic_load_n(&console_runtime, __ATOMIC_ACQUIRE)) && usj_pending)
         usj_flush();
@@ -250,9 +230,7 @@ void CONSOLE_RAW_PUTC(char c)
 
 int krnP4GetC(void)
 {
-#if !defined(P4_CONSOLE_BACKEND_ONLY)
     console_flush_self();
-#endif
     if (((mmio_rd(P4_UART0_BASE, P4_UART_STATUS) >> P4_UART_RXFIFO_CNT_S)
             & P4_UART_RXFIFO_CNT_M) == 0)
         return -1;
@@ -262,7 +240,6 @@ int krnP4GetC(void)
 
 #endif
 
-#if !defined(P4_CONSOLE_BACKEND_ONLY)
 /*
  * Both harts print, mostly a character at a time through RawPutChar().
  * Each hart assembles its line in a buffer of its own, and a finished
@@ -279,8 +256,8 @@ int krnP4GetC(void)
 #define CONSOLE_LINE        128
 #define CONSOLE_LOCK_SPINS  20000000
 
-static char console_line[P4_TLS_HARTS][CONSOLE_LINE];
-static unsigned int console_len[P4_TLS_HARTS];
+static char console_line[P4_HARTS][CONSOLE_LINE];
+static unsigned int console_len[P4_HARTS];
 static volatile uint32_t console_holder;    /* hart + 1, or 0 */
 static struct p4_console_ring console_queue;
 static struct p4_console_ring console_tap_queue;
@@ -595,7 +572,7 @@ void krnP4ConsoleSenderFailed(void)
  * Keep an unsent suffix across calls, including an overflow report. */
 unsigned int krnP4ConsoleDrain(unsigned int budget)
 {
-    unsigned long s = p4_tls_mask();
+    unsigned long s = p4_irq_mask();
     uint32_t free = 0;
     unsigned int sent = 0;
     struct p4_console_record record;
@@ -607,7 +584,7 @@ unsigned int krnP4ConsoleDrain(unsigned int budget)
                                      console_hart() + 1, 0,
                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
     {
-        p4_tls_unmask(s);
+        p4_irq_unmask(s);
         return 0;
     }
     if (budget > 256)
@@ -630,21 +607,8 @@ unsigned int krnP4ConsoleDrain(unsigned int budget)
             {
                 unsigned int i;
                 console_last_overflow = 0;
-#if P4_CONSOLE_RECORD_PREFIX
-                console_frame_text("[p4log seq=");
-                console_frame_hex(record.sequence);
-                console_frame_text(" hart=");
-                console_frame_hex(record.hart);
-                console_frame_text(" len=");
-                console_frame_hex(record.length);
-                console_frame_text("] ");
-#endif
                 for (i = 0; i < record.length; i++)
                     console_frame[console_frame_len++] = record.data[i];
-#if P4_CONSOLE_RECORD_PREFIX
-                if (record.data[record.length - 1] != '\n')
-                    console_frame[console_frame_len++] = '\n';
-#endif
             }
             else
             {
@@ -675,7 +639,7 @@ unsigned int krnP4ConsoleDrain(unsigned int budget)
     usj_flush_nowait();
 #endif
     __atomic_store_n(&console_holder, 0, __ATOMIC_RELEASE);
-    p4_tls_unmask(s);
+    p4_irq_unmask(s);
     return sent;
 }
 
@@ -684,7 +648,7 @@ static inline unsigned int console_hart(void)
     unsigned long hart;
 
     asm volatile("csrr %0, mhartid" : "=r"(hart));
-    return (unsigned int)hart & (P4_TLS_HARTS - 1);
+    return (unsigned int)hart & (P4_HARTS - 1);
 }
 
 /* Interrupts are masked by the caller */
@@ -738,25 +702,24 @@ static void console_emit(unsigned int hart)
 /* What this hart has of an unfinished line, before it waits for input */
 static void console_flush_self(void)
 {
-    unsigned long s = p4_tls_mask();
+    unsigned long s = p4_irq_mask();
     unsigned int hart = console_hart();
 
     if (console_len[hart])
         console_emit(hart);
-    p4_tls_unmask(s);
+    p4_irq_unmask(s);
 }
 
 void krnP4PutC(char c)
 {
-    unsigned long s = p4_tls_mask();
+    unsigned long s = p4_irq_mask();
     unsigned int hart = console_hart();
 
     console_line[hart][console_len[hart]++] = c;
     if (c == '\n' || console_len[hart] == CONSOLE_LINE)
         console_emit(hart);
-    p4_tls_unmask(s);
+    p4_irq_unmask(s);
 }
-#endif
 
 void krnP4PutStr(const char *s)
 {

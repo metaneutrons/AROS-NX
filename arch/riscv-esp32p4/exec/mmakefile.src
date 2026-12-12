@@ -2,11 +2,15 @@
 include $(SRCDIR)/config/aros.cfg
 include $(SRCDIR)/arch/riscv-esp32p4/board/board.mk
 
+# Cache maintenance and cold reset are platform-specific. The idle task,
+# SuperState() and SMP support come from riscv-native.
 CFILES          := \
-        superstate cpu_init
+        cpu_init platform_init
 
-# The smp variant's scheduler list helpers (SMP.md, S2)
-CFILES += exec_smp
+#MM- kernel-exec-esp32p4 : kernel-exec-native-riscv
+#MM- kernel-exec-esp32p4-quick : kernel-exec-native-riscv-quick
+#MM- kernel-exec-esp32p4-linklib : kernel-exec-native-riscv-linklib
+#MM- kernel-exec-esp32p4-set-archincludes : kernel-exec-native-riscv-set-archincludes
 
 # The common Exec header aggregate selects this architecture-first endpoint.
 # Keep its kernel API prerequisite explicit, as in the other native ports.
@@ -29,7 +33,7 @@ PRIV_EXEC_INCLUDES = \
     -I$(SRCDIR)/rom/kernel
 
 USER_INCLUDES   := $(PRIV_EXEC_INCLUDES)
-USER_AFLAGS     := $(PRIV_EXEC_INCLUDES) -I$(GENINCDIR)
+USER_CPPFLAGS   := $(P4_BOARD_CPPFLAGS)
 
 %build_archspecific \
   mainmmake=kernel-exec maindir=rom/exec arch=esp32p4-riscv \

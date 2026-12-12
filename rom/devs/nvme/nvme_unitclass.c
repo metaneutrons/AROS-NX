@@ -15,6 +15,8 @@
 #include <hidd/nvme.h>
 #include <oop/oop.h>
 
+#include <string.h>
+
 #include LC_LIBDEFS_FILE
 
 #include "nvme_debug.h"
@@ -28,14 +30,13 @@ extern const char GM_UNIQUENAME(LibName)[];
 /* support functions */
 static void nvme_strcpy(const UBYTE *str1, UBYTE *str2, ULONG size)
 {
-    register int i = size;
+    ULONG i = 0;
 
-    while (i--) {
-        if (str1[i] < ' ')
-            str2[i] = '\0';
-        else
-            str2[i] = str1[i];
+    while (i < size && str1[i] >= ' ') {
+        str2[i] = str1[i];
+        i++;
     }
+    memset(str2 + i, 0, size + 1 - i);
 }
 
 /* Unit class methods */
@@ -86,6 +87,34 @@ void NVMEUnit__Root__Dispose(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
     D(bug ("[NVME:Unit] Root__Dispose(%p)\n", o);)
 
     OOP_DoSuperMethod(cl, o, msg);
+}
+
+BOOL NVMEUnit__Hidd_StorageUnit__GetCapacity(OOP_Class *cl, OOP_Object *o,
+    struct pHidd_StorageUnit_GetCapacity *msg)
+{
+    struct nvme_Unit *unit = OOP_INST_DATA(cl, o);
+
+    if (msg->blockCount)
+        *msg->blockCount = 0;
+    if (msg->blockSize)
+        *msg->blockSize = 0;
+
+    if (!msg->blockCount || !msg->blockSize ||
+        !unit->au_SecCnt ||
+        unit->au_SecShift < 9 ||
+        unit->au_SecShift >= 32)
+        return FALSE;
+
+    *msg->blockCount = unit->au_SecCnt;
+    *msg->blockSize = 1UL << unit->au_SecShift;
+
+    if (!*msg->blockCount)
+    {
+        *msg->blockSize = 0;
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 void NVMEUnit__Root__Get(OOP_Class *cl, OOP_Object *o, struct pRoot_Get *msg)

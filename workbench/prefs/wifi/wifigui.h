@@ -10,7 +10,6 @@
 #include <exec/types.h>
 #include <exec/ports.h>
 #include <exec/tasks.h>
-#include "volatile_config.h"
 
 #define WIFI_MAX_NETS       40
 #define WIFI_MAX_DEVS       8       /* radios offered in the chooser */
@@ -19,17 +18,13 @@
 #define WIFI_SSID_MAX       33      /* 32 octets plus terminator */
 #define WIFI_KEY_MAX        64      /* 63-character passphrase plus terminator */
 
-#ifndef WIFI_VOLATILE_DEFAULT
-#define WIFI_VOLATILE_DEFAULT 0
-#endif
-
 /* One scan result, as the window wants to show it. */
 struct WifiNet
 {
     TEXT    wn_SSID[WIFI_SSID_MAX];
     LONG    wn_Signal;              /* dBm */
     LONG    wn_Channel;
-    TEXT    wn_Protection[8];       /* "open", "WPA", "WPA2", "WPA3", "?" */
+    TEXT    wn_Protection[8];       /* "open", "WPA", "WPA2" */
     LONG    wn_Known;               /* already in Wireless.prefs */
 };
 
@@ -40,6 +35,7 @@ enum
     WCMD_SCAN,          /* list what is on the air (takes seconds) */
     WCMD_CONNECT,       /* remember wc_SSID/wc_Key and hand it to the supplicant */
     WCMD_DISCONNECT,    /* stop the supplicant and leave the network */
+    WCMD_AUTORUN,       /* start wm_Device with the network at boot, or not */
     WCMD_QUIT
 };
 
@@ -79,8 +75,10 @@ struct WifiMsg
     /* CONNECT input, STATUS output */
     TEXT            wm_SSID[WIFI_SSID_MAX];
     TEXT            wm_Key[WIFI_KEY_MAX];
-    enum WifiSecurityProfile wm_SecurityProfile;
     LONG            wm_Protected;
+
+    /* AUTORUN input, STATUS and AUTORUN output */
+    LONG            wm_AutoRun;
 
     /* STATUS output. Everything the details window shows is gathered here, so
      * what it displays is never older than the last status request. */
@@ -93,6 +91,7 @@ struct WifiMsg
     TEXT            wm_DNS[64];
     TEXT            wm_MAC[20];
     TEXT            wm_BSSID[20];
+    TEXT            wm_Signal[16];              /* "-58 dBm", "" if unknown */
     TEXT            wm_Interface[16];
 
     /* SCAN output */
@@ -103,8 +102,6 @@ struct WifiMsg
 /* Set up by the worker before it signals the window that it is ready. */
 extern struct MsgPort *WifiWorkerPort;
 extern struct Task *WifiMainTask;
-/* Set once, before starting the worker; no mutable cross-task policy. */
-extern BOOL WifiVolatile;
 
 VOID WifiWorker(VOID);
 

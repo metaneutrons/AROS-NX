@@ -108,9 +108,7 @@ BOOL VMMInstallTrapHandler(void)
 
 void VMMRemoveTrapHandler(void)
 {
-  APTR KernelBase = OpenResource ("kernel.resource");
-
-  if (TrapHandlerHandle != NULL && KernelBase != NULL)
+  if (TrapHandlerHandle != NULL)
     {
     KrnRemExceptionHandler (TrapHandlerHandle);
     TrapHandlerHandle = NULL;

@@ -66,6 +66,8 @@ BOOL bOpenDOS(struct BtBase *BluetoothBase);
 BOOL bHaveDOS(struct BtBase *BluetoothBase);
 
 void bGarbageCollectEvents(struct BtBase *BluetoothBase);
+void bSendServiceWriteEvent(struct BtBase *BluetoothBase, APTR record, ULONG index,
+                            const UBYTE *data, ULONG length, APTR device);
 BOOL bStartEventHandler(struct BtBase *BluetoothBase);
 
 /* PoPo-style pairing popup handled inside the library */
@@ -73,6 +75,7 @@ void bShowPairingPopup(struct BtBase *BluetoothBase, struct BtDevice *bd, ULONG 
 void bStopPopup(struct BtBase *BluetoothBase);
 
 void bStripString(struct BtBase *BluetoothBase, STRPTR str);
+void bUpdateLEConnInterval(struct BtBase *BluetoothBase);
 struct Node * bFindName(struct BtBase *BluetoothBase, struct List *list, STRPTR name);
 struct BtHardware * bFindHardware(struct BtBase *BluetoothBase, STRPTR name, ULONG unit);
 
@@ -88,6 +91,7 @@ void bApplyDevConfig(struct BtBase *BluetoothBase, struct BtDevice *bd);
    (done by the event handler process, which has DOS) */
 void bStoreDevConfig(struct BtBase *BluetoothBase, struct BtDevice *bd, BOOL persist);
 ULONG bRestoreDevices(struct BtBase *BluetoothBase, struct BtHardware *bth);
+void bRestoreSDPCache(struct BtBase *BluetoothBase, struct BtDevice *bd);
 void bRekeyDevice(struct BtBase *BluetoothBase, struct BtDevice *bd, const UBYTE *addr, UBYTE addrtype);
 void bReplyChannel(struct BtBase *BluetoothBase, struct BtChannel *bch, LONG error, ULONG actual);
 BOOL bSubmitCtrl(struct BtBase *BluetoothBase, struct BtHardware *bth, struct BtDevice *bd,
@@ -125,5 +129,9 @@ AROS_UFP2(void, bPutChar,
 AROS_UFP2(void, bRawFmtLength,
                    AROS_UFPA(char, ch, D0),
                    AROS_UFPA(ULONG *, len, A3));
+
+/* gattsrv.c: free the notification snapshots every radio has sent (or that
+   no radio is left to send); any task, no lock held */
+void bGattSrvCollect(struct BtBase *BluetoothBase);
 
 #endif /* BLUETOOTH_LIBRARY_H */

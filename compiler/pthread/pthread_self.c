@@ -26,7 +26,47 @@
 #include "pthread_intern.h"
 #include "debug.h"
 
-pthread_t pthread_self(void)
+/****************************************************************************
+    NAME */
+        pthread_t pthread_self(
+
+/*  SYNOPSIS */
+        void)
+
+/*  FUNCTION
+        Return the identifier associated with the calling task in this pthread
+        runtime's thread table.
+
+    INPUTS
+        None.
+
+    RESULT
+        The registered worker identifier, or 0 for the initial program task.
+        A task that this pthread runtime did not create gets an identifier of
+        its own, not below PTHREAD_THREADS_MAX: the same value on every call
+        and different from every other task's. There is no separate failure
+        result; if that identifier cannot be stored, 0 is returned.
+
+    NOTES
+        Include <pthread.h>; link with pthread. The call does not wait for a
+        worker to finish and transfers no ownership. Compare identifiers with
+        pthread_equal(). A worker identifier is valid only for that worker's
+        lifetime, including any joinable completion record.
+
+        The identifier of a task this runtime did not create only tells
+        callers apart. The task has no entry in the thread table, so functions
+        that take a pthread_t treat it like any identifier outside the table
+        and fail.
+
+    BUGS
+        Cancellation state and cleanup handlers of a task this runtime did
+        not create are still those of the initial task.
+
+    SEE ALSO
+        pthread_equal(),
+        pthread_create()
+
+*****************************************************************************/
 {
     struct Task *task;
     pthread_t thread;
@@ -38,7 +78,7 @@ pthread_t pthread_self(void)
     thread = GetThreadId(task);
 
     if (thread == PTHREAD_THREADS_MAX)
-        return 0;
+        return GetForeignThreadId();
 
     return thread;
 }

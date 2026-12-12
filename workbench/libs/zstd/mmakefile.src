@@ -1,8 +1,7 @@
 #   AROS metamakefile for zstd
 include $(SRCDIR)/config/aros.cfg
-include $(SRCDIR)/$(CURDIR)/zstd-1.5.7.files
 
-ZSTDVERSION=1.5.7
+ZSTDVERSION=1.6.0
 ZSTDREPOSITORIES =  \
     cache:// \
     https://github.com/facebook/zstd/releases/download/v$(ZSTDVERSION)
@@ -13,7 +12,6 @@ ZSTDARCHSRCDIR := $(PORTSDIR)/zstd/$(ZSTDARCHBASE)
 
 %fetch mmake=workbench-libs-zstd-fetch archive=$(ZSTDARCHBASE) destination=$(PORTSDIR)/zstd \
     location=$(PORTSSOURCEDIR) archive_origins=$(ZSTDREPOSITORIES) suffixes=$(ZSTDARCHSUFFIX) \
-    checksums="$(ZSTDARCHBASE).tar.gz=sha256:eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3" \
     patches_specs=$(ZSTDATCHSPEC)
 
 %create_patch mmake=workbench-libs-zstd-create-patch \
@@ -21,9 +19,15 @@ ZSTDARCHSRCDIR := $(PORTSDIR)/zstd/$(ZSTDARCHBASE)
     destination=$(PORTSDIR)/zstd \
     srcdir="$(ZSTDARCHBASE)"
 
-FILES := $(addprefix $(ZSTDARCHSRCDIR)/,$(ZSTD_FILES))
+CSOURCES := \
+    $(sort $(wildcard $(ZSTDARCHSRCDIR)/lib/common/*.c)) \
+    $(sort $(wildcard $(ZSTDARCHSRCDIR)/lib/compress/*.c)) \
+    $(sort $(wildcard $(ZSTDARCHSRCDIR)/lib/decompress/*.c)) \
+    $(sort $(wildcard $(ZSTDARCHSRCDIR)/lib/dictBuilder/*.c))
 
-USER_INCLUDES = -I.
+FILES := $(CSOURCES:.c=)
+
+USER_INCLUDES = -I. -idirafter $(ZSTDARCHSRCDIR)/include
 USER_CPPFLAGS := -DZSTD_NO_TRACE
 USER_LDFLAGS := -static
 
@@ -33,7 +37,6 @@ USER_LDFLAGS := -static
 
 %build_module mmake=workbench-libs-zstd-library \
     modname=zstd modtype=library \
-    linklibname=zstd \
     files="$(FILES)"
 
 %build_linklib mmake=linklibs-zstd \

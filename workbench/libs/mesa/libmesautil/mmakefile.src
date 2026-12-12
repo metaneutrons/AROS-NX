@@ -27,8 +27,7 @@ USER_INCLUDES += \
             -iquote $(top_srcdir)/src/gallium/include \
             -iquote $(top_srcdir)/src/gallium/auxiliary \
             -iquote $(top_srcdir)/$(CUR_MESADIR)/format \
-            -iquote $(top_builddir)/$(CUR_MESADIR)/format \
-            -I$(PORTSDIR)/zlib/chromium-2b1b62fed03e8b8a64ea39a96d5cc74cd10e2429
+            -iquote $(top_builddir)/$(CUR_MESADIR)/format
 
 ifneq ($(mesa3dgl_ENTRYPOINTS),)
 MESA_COMPILEOPTIONS += $(CFLAGS_FUNCTION_SECTIONS)
@@ -73,27 +72,57 @@ $(top_builddir)/$(CUR_MESADIR)/%.c: $(top_srcdir)/$(CUR_MESADIR)/%.py $(top_srcd
 endif
 
 ifeq ($(MESA_UTIL_LAYOUT),new)
-include $(SRCDIR)/$(CURDIR)/mesautil-26.2.5.sources
-MESA_UTIL_NEW_C_FILES := $(MESA26_UTIL_STATIC_C_SOURCES)
-# blake3_impl.h enables NEON on little-endian aarch64; retain the upstream
-# implementation under the same target-architecture gate.
+MESA_UTIL_NEW_C_FILES := $(patsubst $(top_srcdir)/$(CUR_MESADIR)/%,%,$(wildcard \
+            $(top_srcdir)/$(CUR_MESADIR)/*.c \
+            $(top_srcdir)/$(CUR_MESADIR)/format/*.c))
+MESA_UTIL_NEW_C_FILES += \
+            perf/u_trace.c \
+            blake3/blake3.c \
+            blake3/blake3_dispatch.c \
+            blake3/blake3_portable.c \
+            ../c11/impl/time.c \
+            ../c11/impl/threads_posix.c
+
+# blake3_impl.h turns BLAKE3_USE_NEON on for little-endian aarch64, so the
+# dispatcher calls blake3_hash_many_neon there. Same gate as upstream meson.
 ifeq ($(CPU),aarch64)
-MESA_UTIL_NEW_C_FILES += $(MESA26_UTIL_ARM64_C_SOURCES)
+MESA_UTIL_NEW_C_FILES += blake3/blake3_neon.c
 endif
 
-MESA_UTIL_NEW_CXX_FILES := $(MESA26_UTIL_STATIC_CXX_SOURCES)
+MESA_UTIL_NEW_C_FILES := $(filter-out \
+            cache_ops_aarch64.c \
+            cache_ops_x86.c \
+            cache_ops_x86_clflushopt.c \
+            memstream.c \
+            os_memory_fd.c \
+            parson.c \
+            streaming-load-memcpy.c \
+            u_dl.c \
+            xmlconfig.c \
+            u_sync_provider.c, \
+            $(MESA_UTIL_NEW_C_FILES))
+
+MESA_UTIL_NEW_CXX_FILES := $(patsubst $(top_srcdir)/$(CUR_MESADIR)/%,%,$(wildcard \
+            $(top_srcdir)/$(CUR_MESADIR)/*.cpp))
+MESA_UTIL_NEW_CXX_FILES := $(filter-out \
+            u_debug_stack_android.cpp, \
+            $(MESA_UTIL_NEW_CXX_FILES))
 
 MESA3DGL_MESAUTIL_GENERATED_C_SOURCES := \
-            $(addprefix $(top_builddir)/$(CUR_MESADIR)/,$(MESA26_UTIL_GENERATED_C_SOURCES))
+            $(top_builddir)/$(CUR_MESADIR)/format/u_format_table.c \
+            $(top_builddir)/$(CUR_MESADIR)/format_srgb.c
 MESA3DGL_MESAUTIL_GENERATED_HEADERS := \
-            $(addprefix $(top_builddir)/$(CUR_MESADIR)/,$(MESA26_UTIL_GENERATED_HEADERS))
+            $(top_builddir)/$(CUR_MESADIR)/format/u_format_gen.h \
+            $(top_builddir)/$(CUR_MESADIR)/format/u_format_pack.h
 MESA3DGL_MESAUTIL_C_SOURCES := \
             $(addprefix $(top_srcdir)/$(CUR_MESADIR)/, $(MESA_UTIL_NEW_C_FILES)) \
-            $(addprefix $(top_srcdir)/src/,$(MESA26_UTIL_C11_C_SOURCES)) \
             $(MESA3DGL_MESAUTIL_GENERATED_C_SOURCES)
 MESA3DGL_MESAUTIL_CXX_SOURCES := \
             $(addprefix $(top_srcdir)/$(CUR_MESADIR)/, $(MESA_UTIL_NEW_CXX_FILES))
-MESA3DGL_MESAUTIL_C_SOURCES += $(addprefix $(SRCDIR)/,$(MESA26_UTIL_AROS_FALLBACK_C_SOURCES))
+MESA3DGL_MESAUTIL_C_SOURCES += $(SRCDIR)/$(CURDIR)/mesa_memstream_aros.c
+MESA3DGL_MESAUTIL_C_SOURCES += $(SRCDIR)/$(CURDIR)/mesa_u_dl_aros.c
+MESA3DGL_MESAUTIL_C_SOURCES += $(SRCDIR)/workbench/libs/mesa/mesa_posix_compat_aros.c
+MESA3DGL_MESAUTIL_C_SOURCES += $(SRCDIR)/workbench/libs/mesa/mesa_streaming_load_memcpy_fallback.c
 else
 MESA_UTIL_C_FILES := $(filter %.c, $(MESA_UTIL_FILES))
 MESA_UTIL_CXX_FILES := $(filter %.cpp, $(MESA_UTIL_FILES))
@@ -117,17 +146,7 @@ MESA3DGL_MESAUTIL_SOURCES_CXX := $(MESA3DGL_MESAUTIL_CXX_SOURCES:.cpp=)
 #MM
 mesa3d-linklib-mesautil-generated : $(MESA3DGL_MESAUTIL_GENERATED_C_SOURCES) $(MESA3DGL_MESAUTIL_GENERATED_HEADERS)
 
-# Mesa's crc32 utility includes zlib's fetched API directly. Keep both
-# archives ordered after that fetch and the transformed zconf.h, including
-# when either private archive is requested as a standalone target.
-#MM mesa3d-linklib-mesautil : \
-#MM     mesa3d-linklib-mesautil-generated \
-#MM     zlib-fetch \
-#MM     workbench-libs-z-geninc
-
-#MM mesa3d-linklib-mesadevutil : \
-#MM     zlib-fetch \
-#MM     workbench-libs-z-geninc
+#MM mesa3d-linklib-mesautil : mesa3d-linklib-mesautil-generated
 
 MESA_UTIL_BLAKE3_FLAGS :=
 ifeq ($(MESA_UTIL_LAYOUT),new)
@@ -136,7 +155,7 @@ endif
 
 MESA_UTIL_OS_FLAGS :=
 ifeq ($(MESA_UTIL_LAYOUT),new)
-MESA_UTIL_OS_FLAGS := -DDETECT_OS_CYGWIN=1 -DDETECT_OS_POSIX=1 -DDETECT_OS_POSIX_LITE=1 -DHAVE_SYSCONF=1
+MESA_UTIL_OS_FLAGS := -DDETECT_OS_CYGWIN=1 -DDETECT_OS_POSIX=1 -DDETECT_OS_POSIX_LITE=1 -DHAVE_SYSCONF=1 -DHAVE_SC_PHYS_PAGES=1
 endif
 
 USER_CPPFLAGS := $(MESA_COMPILEFLAGS) $(MESA_DEBUG) $(MESA_UTIL_BLAKE3_FLAGS) $(MESA_UTIL_OS_FLAGS) -DNDEBUG

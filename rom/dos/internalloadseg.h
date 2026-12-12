@@ -1,9 +1,37 @@
 #ifndef INTERNALLOADSEG_H
 #define INTERNALLOADSEG_H
 
+#include <exec/nodes.h>
+#include <dos/doshunks.h>
+
 #define SEGTYPE_HUNK            1
 #define SEGTYPE_HUNK_OVERLAY    2
 #define SEGTYPE_ELF             10
+
+struct HunkRelocList;
+
+#ifndef __mc68000
+/* what the hunk loader collects for register_hunk() */
+struct HunkRelocList
+{
+    struct HunkRelocGroup *groups;
+    ULONG                  ngroups, gcap;
+    ULONG                 *offsets;
+    ULONG                  noffsets, ocap;
+    BOOL                   lost;
+    ULONG                 *memreq;
+    ULONG                  nmem;
+};
+
+/* segdata node of a SEGTYPE_HUNK seglist. The groups, offsets and
+   requirements follow it in the same allocation and are freed with it. */
+struct HunkSegNode
+{
+    struct Node             hsn_Node;
+    struct HunkRelocTable   hsn_Relocs;
+    struct HunkMemTable     hsn_Memory;
+};
+#endif
 
 BPTR InternalLoadSeg_AOS(BPTR file,
                          BPTR table,

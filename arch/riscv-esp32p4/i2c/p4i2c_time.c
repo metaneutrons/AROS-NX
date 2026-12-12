@@ -1,51 +1,53 @@
 /*
-    Copyright (c) 2026, The AROS Development Team. All rights reserved.
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 
-    Desc: The SYSTIMER count the shared I2C transport bounds its waits with.
+    Desc: Use timer.device to bound polled I2C transfers.
 */
 
-/*
- * The transport only needs a monotonic 16 MHz count for its 50 ms bound.
- * The kernel supplies krnTimerCount(); a package module may not call it,
- * so this reads SYSTIMER directly, as sdcard.device does.
- */
-
 #include <exec/types.h>
+#include <devices/timer.h>
+#include <proto/exec.h>
 
-#include "../kernel/hardware.h"
+static struct Device *p4i2c_timer_base;
+#define TimerBase p4i2c_timer_base
+#include <proto/timer.h>
+
 #include "p4i2c_intern.h"
+
+static struct timerequest clock_request;
+static ULONG clock_rate;
 
 BOOL p4i2c_TimePrepare(void)
 {
+    struct EClockVal now;
+
+    if (TimerBase)
+        return TRUE;
+
+    clock_request.tr_node.io_Message.mn_Length = sizeof(clock_request);
+    if (OpenDevice("timer.device", UNIT_VBLANK, &clock_request.tr_node, 0) != 0)
+        return FALSE;
+
+    TimerBase = clock_request.tr_node.io_Device;
+    clock_rate = ReadEClock(&now);
+    if (clock_rate == 0)
+    {
+        CloseDevice(&clock_request.tr_node);
+        TimerBase = NULL;
+        return FALSE;
+    }
     return TRUE;
 }
 
-/*
- * The snapshot registers are shared by both harts and the kernel. Another
- * hart's snapshot between this one's request and its reads is harmless
- * (the counter only grows) unless the high half carries between the two
- * reads, which the second read of the high half shows: ask again then.
- */
-uint64_t p4i2c_now(void)
+unsigned long p4i2c_clock_hz(void)
 {
-    unsigned int tries = 8;
-    ULONG high, low, again;
-
-    do
-    {
-        unsigned int spins = 1000;
-
-        p4_w32(P4_SYSTIMER_BASE + P4_ST_UNIT0_OP, P4_ST_UNIT0_UPDATE);
-        __asm__ volatile("fence iorw, iorw" ::: "memory");
-        while (spins-- != 0
-               && !(p4_r32(P4_SYSTIMER_BASE + P4_ST_UNIT0_OP) &
-                    P4_ST_UNIT0_VALID))
-            ;
-        high = p4_r32(P4_SYSTIMER_BASE + P4_ST_UNIT0_VALUE_HI);
-        low = p4_r32(P4_SYSTIMER_BASE + P4_ST_UNIT0_VALUE_LO);
-        again = p4_r32(P4_SYSTIMER_BASE + P4_ST_UNIT0_VALUE_HI);
-    } while (again != high && --tries);
-
-    return ((uint64_t)again << 32) | low;
+    return clock_rate;
 }
 
+uint64_t p4i2c_now(void)
+{
+    struct EClockVal now;
+
+    ReadEClock(&now);
+    return ((uint64_t)now.ev_hi << 32) | now.ev_lo;
+}

@@ -30,20 +30,20 @@
     INPUTS
         alignment - Alignment of allocated memory. The address of the
                     allocated memory will be a multiple of this value, which
-                    must be a power of two and a multiple of sizeof(void *).
+                    must be a power of two. Values smaller than
+                    sizeof(void *), such as alignof(char) or alignof(short),
+                    are accepted; the memory is then aligned to
+                    sizeof(void *), which satisfies them.
         size - How much memory to allocate.
 
     RESULT
-        Returns zero on success.
-        Returns EINVAL if the alignment parameter was not a power of two, or
-        was not a multiple of sizeof(void *).
-        Returns ENOMEM if there was insufficient memory to fulfill the request.
+        A pointer to the allocated memory, or NULL with errno set to EINVAL
+        if the alignment was zero or not a power of two, or to ENOMEM if
+        there was insufficient memory to fulfill the request.
 
     NOTES
         Memory allocated by aligned_alloc() should be freed with free(). If
         not, it will be freed when the program terminates.
-
-        If an error occurs, errno will not be set.
 
     EXAMPLE
 
@@ -59,18 +59,24 @@
     char *mem = NULL, *orig, *tmp;
     size_t extra;
 
-    /* check the alignment is valid: it must be non-zero, a power of two and
-       a multiple of sizeof(void *). Note powerof2(0) is true, so 0 has to be
-       rejected explicitly (it would also divide-by-zero the boundary maths). */
-    if (alignment == 0 || (alignment % sizeof(void *)) != 0 || !powerof2(alignment))
+    /* check the alignment is valid: it must be non-zero and a power of two.
+       Note powerof2(0) is true, so 0 has to be rejected explicitly (it would
+       also divide-by-zero the boundary maths). */
+    if (alignment == 0 || !powerof2(alignment))
     {
         errno = EINVAL;
         return NULL;
     }
 
+    /* C17 accepts valid alignments smaller than a pointer. malloc() already
+       supplies at least MALLOC_ALIGN alignment. Keep the pointer alignment
+       needed for bookkeeping if a block ever has to be moved. */
+    if (alignment < sizeof(void *))
+        alignment = sizeof(void *);
+
     /* Guard the bookkeeping arithmetic against size_t overflow before asking
        malloc() for the padded block. */
-    extra = alignment + AROS_ALIGN(sizeof(size_t)) + AROS_ALIGN(sizeof(void *));
+    extra = alignment + MALLOC_HDRSIZE + AROS_ALIGN(sizeof(void *));
     if (size > SIZE_MAX - extra)
     {
         errno = ENOMEM;
@@ -90,12 +96,12 @@
         return orig;
 
     /* move forward to an even alignment boundary */
-    mem = (char *) (((IPTR) orig + AROS_ALIGN(sizeof(size_t)) + AROS_ALIGN(sizeof(void *)) + alignment - 1) & -alignment);
+    mem = (char *) (((IPTR) orig + MALLOC_HDRSIZE + AROS_ALIGN(sizeof(void *)) + alignment - 1) & -alignment);
     tmp = mem;
 
     /* store a magic number in the place that free() will look for the
      * allocation size, so it can handle this specially */
-    tmp -= AROS_ALIGN(sizeof(size_t *));
+    tmp -= MALLOC_HDRSIZE;
     *((size_t *) tmp) = MEMALIGN_MAGIC;
 
     /* then store the original pointer before it, for free() to find */

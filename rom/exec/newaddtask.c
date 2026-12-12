@@ -36,10 +36,7 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
     Enqueue(&SysBase->TaskReady, &task->tc_Node);
 #else
     task->tc_State = TS_INVALID;
-    /* Disable() masks the FIQ that would re-enter the scheduler locks. */
-    Disable();
     krnSysCallReschedTask(task, TS_READY);
-    Enable();
 #endif
 
     /*
@@ -106,9 +103,7 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
     {
        bug("[Exec] TaskLaunch: Unable to Launch on the selected CPU\n");
         // TODO: Free up all the task data ..
-        Disable();
         krnSysCallReschedTask(task, TS_REMOVED);
-        Enable();
         if (GetETask(task))
             KrnDeleteContext(GetETask(task)->et_RegFrame);
         CleanupETask(task);
@@ -156,8 +151,8 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
                     A NULL pointer installs the default finalizer.
 
     RESULT
-        The address of the new task or NULL if task initialization or context
-        preparation failed.
+        The address of the new task or NULL if the operation failed (can only
+        happen with TF_ETASK set - currenty not implemented).
 
     NOTES
         This function is private. Use MorphOS-compatible NewCreateTaskA()
@@ -180,7 +175,6 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
 
     struct Task *parent;
     struct MemList *mlExtra = NULL;
-    char *taskName;
     struct Hook *plHook = NULL;
     if (tagList)
         plHook = (struct Hook *)LibGetTagData(TASKTAG_PRELAUNCHHOOK, 0, tagList);
@@ -188,7 +182,6 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
     ASSERT_VALID_PTR(task);
 
     parent = GET_THIS_TASK;
-    taskName = task->tc_Node.ln_Name;
 
     /* Sigh - you should provide a name for your task. */
     if ((task->tc_Node.ln_Name == NULL) && (parent) && (parent->tc_Node.ln_Name))
@@ -244,10 +237,6 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
     task->tc_SigRecvd = 0;
     task->tc_SigExcept = 0;
 
-#if defined(__AROSEXEC_SMP__)
-    EXEC_SPINLOCK_INIT(&task->tc_SpinLock);
-#endif
-
     /* Signals default to all system signals allocated. */
     if (task->tc_SigAlloc == 0)
         task->tc_SigAlloc = SysBase->TaskSigAlloc;
@@ -271,15 +260,7 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
 
     /* Initialize ETask */
     if (!InitETask(task, parent))
-    {
-        if (mlExtra)
-        {
-            Remove(&mlExtra->ml_Node);
-            task->tc_Node.ln_Name = taskName;
-            FreeEntry(mlExtra);
-        }
         return NULL;
-    }
 
     /* Get new stackpointer. */
     if (task->tc_SPReg == NULL)
@@ -316,16 +297,6 @@ static void TaskLaunch(struct Task *parent, struct Task *task, struct Hook *plHo
     if (!PrepareContext(task, initialPC, finalPC, tagList, SysBase))
     {
         CleanupETask(task);
-        /* CleanupETask() freed the ETask, but the Task belongs to the
-         * caller: do not leave it pointing at freed memory. */
-        task->tc_UnionETask.tc_ETask = NULL;
-        task->tc_Flags &= ~TF_ETASK;
-        if (mlExtra)
-        {
-            Remove(&mlExtra->ml_Node);
-            task->tc_Node.ln_Name = taskName;
-            FreeEntry(mlExtra);
-        }
         return NULL;
     }
 

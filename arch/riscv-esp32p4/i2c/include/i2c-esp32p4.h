@@ -26,10 +26,10 @@
 
     The controller takes whole transactions (a command list over a 32-byte
     FIFO), so the bus implements WriteRead and ProbeAddress and refuses the
-    byte-level methods.  Every hidd.i2c.device method except WriteBytes and
-    WriteVec reduces to WriteRead; those two drive the byte-level methods
-    and therefore fail here.  A write carries at most 30 bytes, a read at
-    most 255.  Transfers are polled from the caller's task.
+    byte-level methods. Device methods that use WriteRead are supported.
+    Each transfer accepts up to 30 write bytes and 255 read bytes. The base
+    device class's WriteBytes prepends a register byte, leaving 29 bytes of
+    data. Transfers are polled from the caller's task.
 */
 
 #ifndef HIDD_I2C_ESP32P4_H
@@ -57,17 +57,17 @@ enum
     /* Controller 0 or 1.  Required. [I.G] */
     aoHidd_I2C_ESP32P4_Port,
     /* GPIO numbers of the data and clock pads.  Required.  A controller
-       is on one pair of pads at a time; a second bus object for the same
-       controller with other pads is refused. [I.G] */
+       keeps one pair of pads once programmed; later objects must use the
+       same pads. Pads cannot be shared between controllers. [I.G] */
     aoHidd_I2C_ESP32P4_SDA,
     aoHidd_I2C_ESP32P4_SCL,
-    /* Bus clock in Hz, default 100000.  Objects for one controller may
+    /* Bus clock in Hz, 1000 to 400000, default 100000.  Objects for one controller may
        differ; the controller is reprogrammed when the next transfer comes
        from an object with another rate. [I.G] */
     aoHidd_I2C_ESP32P4_Speed,
     /* The transport result of this object's last transfer, a P4_I2C_*
        code (0 ok, -1 no acknowledge, -2 timeout, -3 arbitration lost,
-       -4 stuck, -5 bus busy, -6 too long, -7 not ready), since the
+       -4 stuck, -5 bus busy, -6 too long, -7 not ready, -8 invalid argument), since the
        hidd.i2c methods return only TRUE or FALSE. [..G] */
     aoHidd_I2C_ESP32P4_LastResult,
 

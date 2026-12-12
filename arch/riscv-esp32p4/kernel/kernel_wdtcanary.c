@@ -32,9 +32,6 @@
 
 #include "hardware.h"
 #include "kernel_intern.h"
-#include "tls.h"
-
-#ifndef P4_NO_WATCHDOG
 
 #define CANARY_PRIORITY     100
 #define CANARY_STACK        8192
@@ -47,6 +44,7 @@ static void canary_task(struct ExecBase *SysBase)
     unsigned long hart;
     struct MsgPort *port;
     struct timerequest *tr;
+    BOOL reported = FALSE;
 
     asm volatile("csrr %0, mhartid" : "=r"(hart));
 
@@ -58,6 +56,10 @@ static void canary_task(struct ExecBase *SysBase)
         krnP4PutStr("[wdt] canary of hart ");
         krnP4PutDec((uint32_t)hart);
         krnP4PutStr(" could not open timer.device; this hart has the tick only\n");
+        if (tr)
+            DeleteIORequest((struct IORequest *)tr);
+        if (port)
+            DeleteMsgPort(port);
         return;
     }
 
@@ -66,9 +68,24 @@ static void canary_task(struct ExecBase *SysBase)
         tr->tr_node.io_Command = TR_ADDREQUEST;
         tr->tr_time.tv_secs = 0;
         tr->tr_time.tv_micro = CANARY_PERIOD_US;
-        DoIO((struct IORequest *)tr);
-        krnWdtCanaryBeat((unsigned int)hart);
+        if (DoIO((struct IORequest *)tr))
+        {
+            krnP4PutStr("[timer] request failed on hart ");
+            krnP4PutDec((uint32_t)hart);
+            krnP4PutStr("\n");
+            break;
+        }
+        if (krnWdtCanaryBeat((unsigned int)hart) && hart == 0 && !reported)
+        {
+            /* Report from one hart to keep simultaneous console writes
+             * from dropping either half of the two-hart boot evidence. */
+            krnP4PutStr("[timer] VBlank requests completed on both harts\n");
+            reported = TRUE;
+        }
     }
+    CloseDevice((struct IORequest *)tr);
+    DeleteIORequest((struct IORequest *)tr);
+    DeleteMsgPort(port);
 }
 
 static BOOL start_canary(struct ExecBase *SysBase, unsigned int hart)
@@ -124,13 +141,13 @@ AROS_UFH3(static APTR, canary_init,
     AROS_USERFUNC_EXIT
 }
 
-/* After dos.library has booted, ahead of the test residents at -125 and -126 */
+/* Start once Exec and the higher-priority timer resident are initialized. */
 const struct Resident krnP4WdtCanaryResident =
 {
     RTC_MATCHWORD,
     (struct Resident *)&krnP4WdtCanaryResident,
     (APTR)((const char *)&krnP4WdtCanaryResident + sizeof(struct Resident)),
-    RTF_AFTERDOS,
+    RTF_COLDSTART,
     1,
     NT_TASK,
     -124,
@@ -138,5 +155,3 @@ const struct Resident krnP4WdtCanaryResident =
     "esp32p4 watchdog canary 1.0",
     &canary_init
 };
-
-#endif /* !P4_NO_WATCHDOG */

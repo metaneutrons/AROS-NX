@@ -1,44 +1,52 @@
 /*
-    Copyright (C) 2025, The AROS Development Team. All rights reserved.
+    Copyright (C) 2025-2026, The AROS Development Team. All rights reserved.
+
+    POSIX.1-2008 function nl_langinfo_l().
 */
 
-#include <proto/exec.h>
+#include <langinfo.h>
+#include <locale.h>
 
-#include <langinfo.h>  // for nl_item, CODESET, ABDAY_1, D_FMT, etc.
-#include <locale.h>    // for setlocale, localeconv
-#include <string.h>    // for strchr
-#include <time.h>      // for strftime, struct tm, time
-#include <stdlib.h>    // for NULL
+#include "__locale.h"
+#include "__langinfo.h"
+
+/*****************************************************************************
+
+    NAME */
 #include <langinfo.h>
 
-#include <aros/types/locale_s.h>
+        char *nl_langinfo_l(
 
-char *nl_langinfo_l(nl_item item, locale_t loc) {
-    const char *original;
-    char *saved_locale = NULL;
+/*  SYNOPSIS */
+        nl_item item,
+        locale_t locale)
 
-    Forbid();
-    original = setlocale(LC_ALL, NULL);
-    if (original) {
-        // Duplicate current locale string to restore later
-        saved_locale = strdup(original);
-        if (!saved_locale) {
-            Permit();
-            return "";  // Allocation failed
-        }
-    }
+/*  FUNCTION
+        Returns a string describing an aspect of a locale object.
 
-    if (loc) {
-        setlocale(LC_ALL, loc->__lc_name);  // Temporarily switch to requested locale
-    }
+    INPUTS
+        item   - as for nl_langinfo()
+        locale - a locale from newlocale(), or LC_GLOBAL_LOCALE for the
+                 current locale
 
-    char *result = nl_langinfo(item);
+    RESULT
+        The string, which must not be modified.
 
-    if (saved_locale) {
-        setlocale(LC_ALL, saved_locale);  // Restore previous locale
-        free(saved_locale);
-    }
-    Permit();
+    NOTES
 
-    return result;
+    EXAMPLE
+
+    BUGS
+        As nl_langinfo().
+
+    SEE ALSO
+        nl_langinfo(), newlocale()
+
+    INTERNALS
+
+******************************************************************************/
+{
+    if(locale == LC_GLOBAL_LOCALE || locale == (locale_t)0)
+        return (char *)__posixc_langinfo(item, __stdc_globallocale());
+    return (char *)__posixc_langinfo(item, locale);
 }

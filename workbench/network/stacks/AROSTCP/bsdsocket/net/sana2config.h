@@ -36,6 +36,7 @@
   "IP/K,NETMASK/K,UP/S," \
   "IP6/K,PREFIXLEN/N/K," \
   "GW/K,GW6/K," \
+  "DNS/K,DNS6/K," \
   "IPTYPE/N/K," \
   "ARPTYPE=IPARPTYPE/N/K," \
   "IPREQ=IPREQUESTS/N/K," \
@@ -59,6 +60,8 @@ struct ssc_args {
   LONG  *a_prefixlen;
   UBYTE *a_gw;
   UBYTE *a_gw6;
+  UBYTE *a_dns;			/* comma-separated DNS servers (IPv4 protocol)  */
+  UBYTE *a_dns6;		/* comma-separated DNS servers (IPv6 protocol)  */
   LONG  *a_iptype;
   LONG  *a_arptype;
   LONG  *a_ipno;
@@ -93,9 +96,8 @@ struct ssconfig {
 #define SSC_ALIAS  0
 #define SSC_COMPAT 1
 
-void ssconfig_free(struct ssconfig *config);
-struct ssconfig *ssconfig_parse(struct RDArgs *rdargs);
-struct ssconfig *ssconfig_make(int how, char *name, long unit);
-void ssconfig(struct sana_softc *ifp, struct ssconfig *sscp);
+/* ssconfig_parse() and ssconfig_free() (kern/netconfig_module.c), and
+ * ssconfig(), which sets up an interface from them (kern/netconfig_iface.c):
+ * the configuration reader's own, static there */
 
 #endif /* !NET_SANA2CONFIG_H */

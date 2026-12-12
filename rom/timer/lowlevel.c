@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 1995-2018, The AROS Development Team. All rights reserved.
+    Copyright (C) 1995-2026, The AROS Development Team. All rights reserved.
 
     Desc: Common IORequest processing routines
 */
@@ -130,15 +130,15 @@ BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
     }
     case TR_SETSYSTIME:
         Disable();
-        timer_TimeLock(TimerBase);
 
         /* Set current time value */
+        TimerClockLock(TimerBase);
         TimerBase->tb_CurrentTime.tv_secs  = timereq->tr_time.tv_secs;
         TimerBase->tb_CurrentTime.tv_micro = timereq->tr_time.tv_micro;
         /* Update hardware */
         EClockSet(TimerBase);
+        TimerClockUnlock(TimerBase);
 
-        timer_TimeUnlock(TimerBase);
         Enable();
         replyit = TRUE;
         break;
@@ -152,8 +152,8 @@ BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
 
             Disable();
 
-            /* Query the hardware first, and keep a copy of the time */
-            timer_GetTimes(TimerBase, &now, NULL);
+            /* Query the hardware first */
+            TimerClockRead(TimerBase, TRUE, &now, NULL);
 
             if (CMPTIME(&now, &timereq->tr_time) <= 0)
             {
@@ -169,7 +169,7 @@ BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
 #endif
                 /* Ok, we add this to the list */
                 addToWaitList(&TimerBase->tb_Lists[TL_WAITVBL], timereq, SysBase);
-                timereq->tr_node.io_Flags &= ~IOF_QUICK;
+                timereq->tr_node.io_Flags &= ~(IOF_QUICK | TIMERF_REPLYING);
 
                 /*
                  * If our request was added to the head of the list, we may need to
@@ -201,9 +201,8 @@ BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
 
                 Disable();
 
-                /* Query the hardware first, and keep a copy of the time */
-                timer_GetTimes(TimerBase, NULL, &elapsed);
-
+                /* Query the hardware first */
+                TimerClockRead(TimerBase, TRUE, NULL, &elapsed);
 
                 /*
                  * Adjust the time request to be relative to the
@@ -216,7 +215,7 @@ BOOL common_BeginIO(struct timerequest *timereq, struct TimerBase *TimerBase)
 #endif
                 /* Slot it into the list. Use unit number as index. */
                 addToWaitList(&TimerBase->tb_Lists[unitNum], timereq, SysBase);
-                timereq->tr_node.io_Flags &= ~IOF_QUICK;
+                timereq->tr_node.io_Flags &= ~(IOF_QUICK | TIMERF_REPLYING);
 
                 /* Indicate if HW need to be reprogrammed */
                 if (TimerBase->tb_Lists[unitNum].mlh_Head == (struct MinNode *)timereq)
@@ -276,12 +275,13 @@ void TimerProcessMicroHZ(struct TimerBase *TimerBase, struct ExecBase *SysBase, 
 #endif
     struct MinList *unit = &TimerBase->tb_Lists[TL_MICROHZ];
     struct timerequest *tr, *next;
+    struct MinList replies;
     struct timeval elapsed;
 
-    /* A copy, taken before tb_ListLock: the two are never held together */
-    timer_TimeLock(TimerBase);
-    elapsed = TimerBase->tb_Elapsed;
-    timer_TimeUnlock(TimerBase);
+    NEWLIST(&replies);
+
+    /* The caller has brought the clock up to date */
+    TimerClockRead(TimerBase, FALSE, NULL, &elapsed);
 
     /*
      * Go through the list and return requests that have completed.
@@ -337,8 +337,8 @@ void TimerProcessMicroHZ(struct TimerBase *TimerBase, struct ExecBase *SysBase, 
             tr->tr_time.tv_secs  = 0;
             tr->tr_time.tv_micro = 0;
             tr->tr_node.io_Error = 0;
-
-            ReplyMsg(&tr->tr_node.io_Message);
+            tr->tr_node.io_Flags |= TIMERF_REPLYING;
+            ADDTAIL(&replies, tr);
         }
         else
         {
@@ -352,6 +352,8 @@ void TimerProcessMicroHZ(struct TimerBase *TimerBase, struct ExecBase *SysBase, 
 #if defined(__AROSEXEC_SMP__)
     if (ExecLockBase && !locked) ReleaseLock(TimerBase->tb_ListLock, 0);
 #endif
+    while ((tr = (struct timerequest *)REMHEAD(&replies)))
+        ReplyMsg(&tr->tr_node.io_Message);
 }
 
 void TimerProcessVBlank(struct TimerBase *TimerBase, struct ExecBase *SysBase, BOOL locked)
@@ -367,13 +369,13 @@ void TimerProcessVBlank(struct TimerBase *TimerBase, struct ExecBase *SysBase, B
      * We could use subroutines and save some space, but we prefer speed here.
      */
     struct timerequest *tr, *next;
-    struct timeval current, elapsed;
+    struct MinList replies;
+    struct timeval now, elapsed;
 
-    /* Copies, taken before tb_ListLock: the two are never held together */
-    timer_TimeLock(TimerBase);
-    current = TimerBase->tb_CurrentTime;
-    elapsed = TimerBase->tb_Elapsed;
-    timer_TimeUnlock(TimerBase);
+    NEWLIST(&replies);
+
+    /* The caller has brought the clock up to date */
+    TimerClockRead(TimerBase, FALSE, &now, &elapsed);
 
     /*
      * Go through the "wait for x seconds" list and return requests
@@ -392,8 +394,8 @@ void TimerProcessVBlank(struct TimerBase *TimerBase, struct ExecBase *SysBase, B
 
             tr->tr_time.tv_secs = tr->tr_time.tv_micro = 0;
             tr->tr_node.io_Error = 0;
-
-            ReplyMsg(&tr->tr_node.io_Message);
+            tr->tr_node.io_Flags |= TIMERF_REPLYING;
+            ADDTAIL(&replies, tr);
         }
         else
             break;
@@ -405,15 +407,15 @@ void TimerProcessVBlank(struct TimerBase *TimerBase, struct ExecBase *SysBase, B
      */
     ForeachNodeSafe(&TimerBase->tb_Lists[TL_WAITVBL], tr, next)
     {
-        if (CMPTIME(&current, &tr->tr_time) <= 0)
+        if (CMPTIME(&now, &tr->tr_time) <= 0)
         {
             /* This request has finished */
             REMOVE(tr);
 
             tr->tr_time.tv_secs = tr->tr_time.tv_micro = 0;
             tr->tr_node.io_Error = 0;
-
-            ReplyMsg(&tr->tr_node.io_Message);
+            tr->tr_node.io_Flags |= TIMERF_REPLYING;
+            ADDTAIL(&replies, tr);
         }
         else
             break;
@@ -421,6 +423,8 @@ void TimerProcessVBlank(struct TimerBase *TimerBase, struct ExecBase *SysBase, B
 #if defined(__AROSEXEC_SMP__)
     if (ExecLockBase && !locked) ReleaseLock(TimerBase->tb_ListLock, 0);
 #endif
+    while ((tr = (struct timerequest *)REMHEAD(&replies)))
+        ReplyMsg(&tr->tr_node.io_Message);
 }
 
 /****************************************************************************************/

@@ -5,36 +5,9 @@
 */
 
 /*
- * Two builds use this file: the kernel, which needs I2C before Exec for the
- * D1001's panel power sequence (kernel/i2c_hw.c includes it), and the
- * hidd.i2c bus driver in this directory, which every driver after boot goes
- * through.  A package module may not call kernel symbols, so the two link
- * their own copies; each supplies p4i2c_now().  All state is in the
- * struct P4I2CPort the caller passes, one per controller.
- */
-
-/*
- * Why this file has no OOP in it.
- *
- * AROS already has an I2C subsystem: `workbench/hidds/i2c` provides
- * CLID_Hidd_I2C under CLID_Hidd_Bus, and `arch/riscv64-opensbi/hidd/dwi2c`
- * is the precedent for putting a real controller under it rather than a
- * bit-banged line pair.  That driver splits itself exactly as this file and a
- * later class will: a hardware layer whose entry point is
- * `DWI2C_HWTransfer(ctrl, address, ...)` with no object anywhere in the
- * signature, and a thin class file above it.
- *
- * This is that hardware layer, written first because the panel power sequence
- * has to be provable before there is a graphics stack to hang a HIDD from,
- * and written to that shape so the class (p4i2c_class.c) calls it unchanged.
- *
- * Why the byte-level methods of that class will refuse: Espressif's I2C is not
- * a shift register a caller can drive one byte at a time.  It takes a list of
- * up to eight commands with the payload in a 32-byte FIFO and runs the whole
- * list on one trigger.  There is no way to hold the bus between calls, so
- * Start, Address, PutByte and GetByte have no honest implementation and
- * WriteRead has an exact one.  The DesignWare driver reaches the same
- * conclusion for the same reason.
+ * The transfer engine is independent of OOP. Like the driver under
+ * arch/riscv64-sbi/hidd/dwi2c, it executes whole transactions rather than
+ * exposing separate byte-level operations.
  */
 
 #include <inttypes.h>
@@ -46,6 +19,18 @@
 #define I2C_MAX_WRITE   P4_I2C_MAX_WRITE
 #define I2C_FIFO_CHUNK  30      /* bounded room for one RX command segment */
 #define I2C_MAX_READ    P4_I2C_MAX_READ
+
+/* ESP32-P4 GPIO matrix and pad control fields used by I2C. */
+#define I2C_GPIO_PAD_CTRL(gpio) (0x74 + (gpio) * 4)
+#define I2C_GPIO_OPEN_DRAIN    (1UL << 2)
+#define I2C_GPIO_SIG_IN_SEL    (1UL << 7)
+#define I2C_GPIO_IN_INV        (1UL << 6)
+#define I2C_GPIO_OUT_INV       (1UL << 9)
+#define I2C_GPIO_OEN_INV       (1UL << 11)
+#define I2C_FILTER_SCL_EN      (1UL << 8)
+#define I2C_FILTER_SDA_EN      (1UL << 9)
+#define I2C_FILTER_SDA_SHIFT   4
+#define I2C_FILTER_CYCLES      7UL
 
 #define i2c_wr(off, v)  p4_w32(p->base + (off), (v))
 #define i2c_rd(off)     p4_r32(p->base + (off))
@@ -64,9 +49,8 @@ static void i2c_commit(struct P4I2CPort *p)
  * back to detect a slave stretching the clock, and without the input path it
  * would see its own idea of the line rather than the line.
  *
- * The pad keeps its pull-up enabled and is left in open-drain by the
- * peripheral itself; nothing here forces a level, which matters because a
- * driven high on an I2C bus is a short against any device pulling low.
+ * Keep the pull-up enabled and configure the pad for open drain so a
+ * peripheral releasing the line does not contend with a device pulling low.
  */
 static void i2c_route_pin(unsigned int gpio, unsigned int signal)
 {
@@ -83,18 +67,22 @@ static void i2c_route_pin(unsigned int gpio, unsigned int signal)
     v |= 2UL << P4_IOMUX_FUN_DRV_S;
     p4_w32(iomux, v);
 
+    v = p4_r32(P4_GPIO_BASE + I2C_GPIO_PAD_CTRL(gpio));
+    p4_w32(P4_GPIO_BASE + I2C_GPIO_PAD_CTRL(gpio), v | I2C_GPIO_OPEN_DRAIN);
+
     /* The signal drives the pin, and the peripheral owns the output enable
        rather than the GPIO register: that is what P4_GPIO_OEN_SEL clear
        means, and it is how the line becomes open-drain. */
     v = p4_r32(P4_GPIO_BASE + P4_GPIO_FUNC_OUT_SEL(gpio));
-    v &= ~(P4_GPIO_OUT_SEL_MASK | P4_GPIO_OEN_SEL);
+    v &= ~(P4_GPIO_OUT_SEL_MASK | P4_GPIO_OEN_SEL | I2C_GPIO_OUT_INV |
+           I2C_GPIO_OEN_INV);
     v |= (unsigned long)signal & P4_GPIO_OUT_SEL_MASK;
     p4_w32(P4_GPIO_BASE + P4_GPIO_FUNC_OUT_SEL(gpio), v);
 
     /* And the signal is read back from that same pin. */
     v = p4_r32(P4_GPIO_BASE + P4_GPIO_FUNC_IN_SEL(signal));
-    v &= ~P4_GPIO_IN_SEL_MASK;
-    v |= (unsigned long)gpio & P4_GPIO_IN_SEL_MASK;
+    v &= ~(P4_GPIO_IN_SEL_MASK | I2C_GPIO_IN_INV);
+    v |= I2C_GPIO_SIG_IN_SEL | ((unsigned long)gpio & P4_GPIO_IN_SEL_MASK);
     p4_w32(P4_GPIO_BASE + P4_GPIO_FUNC_IN_SEL(signal), v);
 }
 
@@ -118,7 +106,7 @@ static int i2c_set_timing(struct P4I2CPort *p, unsigned long source_hz,
     unsigned long clkm_div = source_hz / (bus_hz * 1024) + 1;
     unsigned long sclk = source_hz / clkm_div;
     unsigned long half = sclk / bus_hz / 2;
-    unsigned long wait_high, high, sda_sample, tout, v;
+    unsigned long wait_high, high, sda_sample, v;
 
     wait_high = (bus_hz >= 80000UL) ? (half / 2 - 2) : (half / 4);
     high = half - wait_high;
@@ -144,22 +132,26 @@ static int i2c_set_timing(struct P4I2CPort *p, unsigned long source_hz,
     i2c_wr(P4_I2C_SCL_START_HOLD, half - 1);
     i2c_wr(P4_I2C_SCL_STOP_HOLD, half - 1);
 
-    /* About ten bus cycles, expressed as a power of two the way the register
-       wants it. */
-    tout = (unsigned long)(32 - __builtin_clz((unsigned int)(5 * half))) + 2;
-    if (tout > 0x1F)
-        tout = 0x1F;
-    i2c_wr(P4_I2C_TO, tout | P4_I2C_TIME_OUT_EN);
+    /* The software deadline bounds the transfer, including stretching. Use
+       the longest hardware timeout so it cannot cut that allowance short. */
+    i2c_wr(P4_I2C_TO, P4_I2C_TIME_OUT_MAX | P4_I2C_TIME_OUT_EN);
 
     return 1;
+}
+
+static void i2c_release_pin(unsigned int gpio)
+{
+    p4_w32(P4_GPIO_BASE + (gpio < 32 ? P4_GPIO_ENABLE_W1TC : P4_GPIO_ENABLE1_W1TC),
+           1UL << (gpio % 32));
+    p4_w32(P4_GPIO_BASE + P4_GPIO_FUNC_OUT_SEL(gpio),
+           P4_GPIO_OEN_SEL | P4_GPIO_OUT_SEL_GPIO);
 }
 
 /*
  * Bring one controller up as a master at the requested rate.
  *
- * Returns non-zero on success.  Idempotent: a second call reconfigures from
- * the same starting point, because the reset below discards whatever state a
- * previous one left.
+ * Returns non-zero on success. Release previously assigned pins before
+ * resetting the peripheral, then route them back to the idle controller.
  */
 int p4i2c_init(struct P4I2CPort *p, unsigned int port, unsigned int sda_gpio,
                unsigned int scl_gpio, unsigned long bus_hz)
@@ -167,7 +159,17 @@ int p4i2c_init(struct P4I2CPort *p, unsigned int port, unsigned int sda_gpio,
     unsigned long v, apb_gate, gate, src, rst;
     unsigned int sig_sda, sig_scl;
 
+    if (!p || port > 1 || sda_gpio > P4_I2C_MAX_GPIO ||
+        scl_gpio > P4_I2C_MAX_GPIO || sda_gpio == scl_gpio ||
+        bus_hz < P4_I2C_MIN_HZ || bus_hz > P4_I2C_MAX_HZ)
+        return 0;
+
     p->ready = 0;
+    if (p->bus_hz)
+    {
+        i2c_release_pin(p->sda_gpio);
+        i2c_release_pin(p->scl_gpio);
+    }
 
     if (port == 0)
     {
@@ -181,7 +183,7 @@ int p4i2c_init(struct P4I2CPort *p, unsigned int port, unsigned int sda_gpio,
         sig_sda  = P4_SIG_I2C0_SDA;
         sig_scl  = P4_SIG_I2C0_SCL;
     }
-    else if (port == 1)
+    else
     {
         p->base      = P4_I2C1_BASE;
         p->div_reg   = P4_CLKRST_PERI_CLK_CTRL11;
@@ -193,8 +195,6 @@ int p4i2c_init(struct P4I2CPort *p, unsigned int port, unsigned int sda_gpio,
         sig_sda  = P4_SIG_I2C1_SDA;
         sig_scl  = P4_SIG_I2C1_SCL;
     }
-    else
-        return 0;
 
     /* Gates on, then out of reset.  The registers do not answer without the
        APB clock, so a reset released first would be released into nothing. */
@@ -230,7 +230,8 @@ int p4i2c_init(struct P4I2CPort *p, unsigned int port, unsigned int sda_gpio,
     i2c_wr(P4_I2C_FIFO_CONF, P4_I2C_TX_FIFO_RST | P4_I2C_RX_FIFO_RST
                            | P4_I2C_FIFO_PRT_EN);
     i2c_wr(P4_I2C_FIFO_CONF, P4_I2C_FIFO_PRT_EN);
-    i2c_wr(P4_I2C_FILTER_CFG, 0x707);   /* both lines filtered, 7 cycles */
+    i2c_wr(P4_I2C_FILTER_CFG, I2C_FILTER_SCL_EN | I2C_FILTER_SDA_EN |
+           (I2C_FILTER_CYCLES << I2C_FILTER_SDA_SHIFT) | I2C_FILTER_CYCLES);
     i2c_wr(P4_I2C_INT_ENA, 0);
     i2c_wr(P4_I2C_INT_CLR, 0xFFFFFFFFUL);
 
@@ -242,19 +243,123 @@ int p4i2c_init(struct P4I2CPort *p, unsigned int port, unsigned int sda_gpio,
     i2c_route_pin(sda_gpio, sig_sda);
     i2c_route_pin(scl_gpio, sig_scl);
 
+    p->sda_gpio = sda_gpio;
+    p->scl_gpio = scl_gpio;
+    p->bus_hz = bus_hz;
     p->ready = 1;
     return 1;
 }
 
-/* Reset the state machine and both FIFOs, for use after any failure. */
-static void i2c_recover(struct P4I2CPort *p)
+#define I2C_MAX_STALLED_POLLS 1000000u
+#define I2C_BUS_IDLE_LEVELS 3u
+#define I2C_BUS_CLEAR_PULSES 9u
+
+static unsigned int i2c_pin_high(unsigned int gpio)
 {
-    i2c_wr(P4_I2C_CTR, i2c_rd(P4_I2C_CTR) | P4_I2C_FSM_RST);
+    unsigned long input = p4_r32(P4_GPIO_BASE + (gpio < 32 ? P4_GPIO_IN : P4_GPIO_IN1));
+
+    return (input >> (gpio % 32)) & 1;
+}
+
+static unsigned int i2c_pin_levels(struct P4I2CPort *p)
+{
+    return i2c_pin_high(p->sda_gpio) | (i2c_pin_high(p->scl_gpio) << 1);
+}
+
+static void i2c_reset_transfer(struct P4I2CPort *p)
+{
+    i2c_wr(P4_I2C_CTR, (i2c_rd(P4_I2C_CTR) & ~P4_I2C_TRANS_START) | P4_I2C_FSM_RST);
     i2c_wr(P4_I2C_FIFO_CONF, P4_I2C_TX_FIFO_RST | P4_I2C_RX_FIFO_RST
                            | P4_I2C_FIFO_PRT_EN);
     i2c_wr(P4_I2C_FIFO_CONF, P4_I2C_FIFO_PRT_EN);
     i2c_wr(P4_I2C_INT_CLR, 0xFFFFFFFFUL);
     i2c_commit(p);
+}
+
+/*
+ * Let the controller send the bus-clear clocks after aborting its own
+ * command list. Never attempt this after arbitration loss or a clean NACK.
+ */
+static void i2c_recover(struct P4I2CPort *p)
+{
+    unsigned long budget = 1 + p4i2c_clock_hz() / 20;
+    uint64_t start;
+    unsigned int polls = 0;
+
+    i2c_reset_transfer(p);
+    if (i2c_pin_levels(p) == I2C_BUS_IDLE_LEVELS &&
+        !(i2c_rd(P4_I2C_SR) & P4_I2C_BUS_BUSY))
+        return;
+
+    i2c_wr(P4_I2C_SCL_SP_CONF,
+           (I2C_BUS_CLEAR_PULSES << P4_I2C_SCL_RST_SLV_NUM_S) |
+           P4_I2C_SCL_RST_SLV_EN);
+    i2c_commit(p);
+    start = p4i2c_now();
+    while (i2c_rd(P4_I2C_SCL_SP_CONF) & P4_I2C_SCL_RST_SLV_EN)
+    {
+        if (p4i2c_now() - start >= budget || ++polls == I2C_MAX_STALLED_POLLS)
+        {
+            i2c_wr(P4_I2C_SCL_SP_CONF, 0);
+            i2c_commit(p);
+            i2c_reset_transfer(p);
+            p->ready = 0;
+            return;
+        }
+    }
+    i2c_commit(p);
+    p->ready = i2c_pin_levels(p) == I2C_BUS_IDLE_LEVELS &&
+               !(i2c_rd(P4_I2C_SR) & P4_I2C_BUS_BUSY);
+}
+
+/*
+ * An interrupted transaction can leave SDA low without BUS_BUSY being set.
+ * Give a busy bus time to become idle. If we see another master's activity,
+ * leave the bus alone. A failed operation is reported even if clearing a
+ * stationary bus makes the next operation possible.
+ */
+static int i2c_require_idle(struct P4I2CPort *p)
+{
+    unsigned int initial = i2c_pin_levels(p);
+    unsigned int activity = 0, polls = 0;
+    unsigned long budget;
+    uint64_t start;
+
+    if (initial == I2C_BUS_IDLE_LEVELS && !(i2c_rd(P4_I2C_SR) & P4_I2C_BUS_BUSY))
+        return P4_I2C_OK;
+
+    budget = 1 + p4i2c_clock_hz() / 20;
+    start = p4i2c_now();
+    do
+    {
+        unsigned int levels = i2c_pin_levels(p);
+        if (levels == I2C_BUS_IDLE_LEVELS && !(i2c_rd(P4_I2C_SR) & P4_I2C_BUS_BUSY))
+            return P4_I2C_OK;
+        activity |= levels ^ initial;
+    } while (p4i2c_now() - start < budget && ++polls < I2C_MAX_STALLED_POLLS);
+
+    if (!activity)
+        i2c_recover(p);
+    return P4_I2C_BUSY;
+}
+
+int p4i2c_set_speed(struct P4I2CPort *p, unsigned long bus_hz)
+{
+    int result;
+
+    if (!p->ready)
+        return P4_I2C_NOTREADY;
+    if (bus_hz < P4_I2C_MIN_HZ || bus_hz > P4_I2C_MAX_HZ)
+        return P4_I2C_INVALID;
+    result = i2c_require_idle(p);
+    if (result != P4_I2C_OK)
+        return result;
+    if (!i2c_set_timing(p, P4_XTAL_HZ, bus_hz))
+        return P4_I2C_INVALID;
+
+    i2c_commit(p);
+    p->bus_hz = bus_hz;
+    return P4_I2C_OK;
 }
 
 /*
@@ -267,36 +372,40 @@ static void i2c_recover(struct P4I2CPort *p)
  * a bound that changes meaning whenever the CPU clock does, which B1 has just
  * shown can happen without anyone noticing.
  *
- * 50 ms is generous for one command segment: every segment is at most 30
- * bytes, which at the slowest rate used here takes about 30 ms.  A longer read
- * is split at END commands and receives a fresh bounded wait per segment.
+ * Budget for the longest command segment, including the write prefix,
+ * both addresses and the first RX FIFO chunk. Allow additional time for
+ * clock stretching and give each continuation a fresh bound.
  *
  * Returns the transport result, distinguishing a slave that said no from a bus
  * that stopped answering, because the two need different responses from a
  * caller: a NACK at an address means nothing is there, and a timeout means
  * something is holding the line.
  */
-#define I2C_WAIT_TICKS  (P4_SYSTIMER_HZ / 20)   /* 50 ms */
+#define I2C_MAX_SEGMENT_CLOCKS (9u * (I2C_MAX_WRITE + I2C_FIFO_CHUNK + 2u) + 8u)
 
 static int i2c_wait_for(struct P4I2CPort *p, unsigned long complete_mask)
 {
-    uint64_t deadline = p4i2c_now() + I2C_WAIT_TICKS;
-    unsigned long raw;
+    unsigned long clock_hz = p4i2c_clock_hz();
+    uint64_t budget = 1u + clock_hz / 20u +
+        (uint64_t)I2C_MAX_SEGMENT_CLOCKS * clock_hz / p->bus_hz;
+    uint64_t start = p4i2c_now();
+    uint64_t last = start;
+    unsigned int stalled = 0;
 
     for (;;)
     {
-        raw = i2c_rd(P4_I2C_INT_RAW);
+        unsigned long raw = i2c_rd(P4_I2C_INT_RAW);
         p->last_raw = raw;
         p->last_sr = i2c_rd(P4_I2C_SR);
 
         if (raw & P4_I2C_NACK_INT)
         {
-            i2c_recover(p);
+            i2c_reset_transfer(p);
             return P4_I2C_NACK;
         }
         if (raw & P4_I2C_ARB_LOST_INT)
         {
-            i2c_recover(p);
+            i2c_reset_transfer(p);
             return P4_I2C_ARBLOST;
         }
         if (raw & P4_I2C_TIME_OUT_INT)
@@ -307,7 +416,12 @@ static int i2c_wait_for(struct P4I2CPort *p, unsigned long complete_mask)
         if (raw & complete_mask)
             return P4_I2C_OK;
 
-        if (p4i2c_now() > deadline)
+        uint64_t now = p4i2c_now();
+        if (now != last)
+            stalled = 0;
+        last = now;
+        /* Also stop if the shared snapshot counter fails to advance. */
+        if (now - start >= budget || ++stalled == I2C_MAX_STALLED_POLLS)
         {
             i2c_recover(p);
             return P4_I2C_STUCK;
@@ -338,17 +452,16 @@ int p4i2c_transfer(struct P4I2CPort *p, unsigned int address,
 
     if (!p->ready)
         return P4_I2C_NOTREADY;
+    if (address > 0x7f || (wlen && !wbuf) || (rlen && !rbuf))
+        return P4_I2C_INVALID;
     if (wlen > I2C_MAX_WRITE || rlen > I2C_MAX_READ)
         return P4_I2C_TOOLONG;
     if (wlen == 0 && rlen == 0)
         return P4_I2C_OK;
 
-    if (i2c_rd(P4_I2C_SR) & P4_I2C_BUS_BUSY)
-    {
-        i2c_recover(p);
-        if (i2c_rd(P4_I2C_SR) & P4_I2C_BUS_BUSY)
-            return P4_I2C_BUSY;
-    }
+    result = i2c_require_idle(p);
+    if (result != P4_I2C_OK)
+        return result;
 
     i2c_wr(P4_I2C_FIFO_CONF, P4_I2C_TX_FIFO_RST | P4_I2C_RX_FIFO_RST
                            | P4_I2C_FIFO_PRT_EN);
@@ -364,18 +477,22 @@ int p4i2c_transfer(struct P4I2CPort *p, unsigned int address,
     i2c_wr(P4_I2C_COMD(cmd++),
            ((unsigned long)P4_I2C_CMD_RSTART << P4_I2C_CMD_OP_S));
 
-    i2c_wr(P4_I2C_DATA, (address << 1) | 0);
-    for (i = 0; i < wlen; ++i)
-        i2c_wr(P4_I2C_DATA, wbuf[i]);
+    if (wlen)
+    {
+        i2c_wr(P4_I2C_DATA, address << 1);
+        for (i = 0; i < wlen; ++i)
+            i2c_wr(P4_I2C_DATA, wbuf[i]);
 
-    i2c_wr(P4_I2C_COMD(cmd++),
-           ((unsigned long)P4_I2C_CMD_WRITE << P4_I2C_CMD_OP_S)
-           | P4_I2C_CMD_ACK_CHECK_EN | (wlen + 1));
+        i2c_wr(P4_I2C_COMD(cmd++),
+               ((unsigned long)P4_I2C_CMD_WRITE << P4_I2C_CMD_OP_S)
+               | P4_I2C_CMD_ACK_CHECK_EN | (wlen + 1));
+    }
 
     if (remaining)
     {
-        i2c_wr(P4_I2C_COMD(cmd++),
-               ((unsigned long)P4_I2C_CMD_RSTART << P4_I2C_CMD_OP_S));
+        if (wlen)
+            i2c_wr(P4_I2C_COMD(cmd++),
+                   ((unsigned long)P4_I2C_CMD_RSTART << P4_I2C_CMD_OP_S));
         i2c_wr(P4_I2C_DATA, (address << 1) | 1);
         i2c_wr(P4_I2C_COMD(cmd++),
                ((unsigned long)P4_I2C_CMD_WRITE << P4_I2C_CMD_OP_S)
@@ -494,6 +611,11 @@ int p4i2c_probe(struct P4I2CPort *p, unsigned int address)
 
     if (!p->ready)
         return P4_I2C_NOTREADY;
+    if (address > 0x7f)
+        return P4_I2C_INVALID;
+    result = i2c_require_idle(p);
+    if (result != P4_I2C_OK)
+        return result;
 
     i2c_wr(P4_I2C_FIFO_CONF, P4_I2C_TX_FIFO_RST | P4_I2C_RX_FIFO_RST
                            | P4_I2C_FIFO_PRT_EN);
@@ -502,7 +624,7 @@ int p4i2c_probe(struct P4I2CPort *p, unsigned int address)
 
     i2c_wr(P4_I2C_COMD(cmd++),
            ((unsigned long)P4_I2C_CMD_RSTART << P4_I2C_CMD_OP_S));
-    i2c_wr(P4_I2C_DATA, (address << 1) | 0);
+    i2c_wr(P4_I2C_DATA, address << 1);
     i2c_wr(P4_I2C_COMD(cmd++),
            ((unsigned long)P4_I2C_CMD_WRITE << P4_I2C_CMD_OP_S)
            | P4_I2C_CMD_ACK_CHECK_EN | 1);
@@ -529,6 +651,7 @@ const char *p4i2c_result_name(int result)
     case P4_I2C_BUSY:     return "bus busy";
     case P4_I2C_TOOLONG:  return "too long";
     case P4_I2C_NOTREADY: return "not ready";
+    case P4_I2C_INVALID:  return "invalid argument";
     default:              return "unknown";
     }
 }

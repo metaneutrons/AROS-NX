@@ -4,7 +4,7 @@ include $(SRCDIR)/config/aros.cfg
 LIBTIFFVERSION=4.7.2
 REPOSITORIES =  \
     cache:// \
-    https://download.osgeo.org/libtiff
+    http://download.osgeo.org/libtiff
 ARCHBASE     := tiff-$(LIBTIFFVERSION)
 ARCHSUFFIX := "tar.xz"
 #PATCHSPEC := $(ARCHBASE)-aros.diff:$(ARCHBASE):-f,-p1
@@ -12,7 +12,6 @@ ARCHSRCDIR := $(PORTSDIR)/libtiff/$(ARCHBASE)
 
 %fetch mmake=libtiff-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/libtiff \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes=$(ARCHSUFFIX) \
-    checksums="$(ARCHBASE).tar.xz=sha256:4996f0c4f93094719b1ca5c6279b20e588773ba8a247533e486416fb662ddb88" \
     patches_specs=$(PATCHSPEC)
 
 %create_patch mmake=libtiff-create-patch \
@@ -97,10 +96,8 @@ USER_INCLUDES := -iquote $(ARCHSRCDIR)/libtiff
 
 #MM workbench-libs-tiff-generated : libtiff-fetch
 
-# libtiff-4.pc.in comes from the fetched archive.
-#MM workbench-libs-tiff-pkgconfig : libtiff-fetch
-#MM
-workbench-libs-tiff-pkgconfig : $(AROS_LIB)/pkgconfig/libtiff.pc
+##MM
+#workbench-libs-tiff-pkgconfig : $(AROS_LIB)/pkgconfig/libtiff.pc
 
 $(AROS_LIB)/pkgconfig/libtiff.pc : $(ARCHSRCDIR)/libtiff-4.pc.in $(SRCDIR)/$(CURDIR)/mmakefile.src
 	@$(ECHO) "Generating /Developer/lib/pkgconfig/libtiff.pc ..."

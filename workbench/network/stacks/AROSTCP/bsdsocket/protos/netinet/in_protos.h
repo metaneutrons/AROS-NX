@@ -29,7 +29,14 @@ int in_ifinit(register struct ifnet * ifp,
               struct sockaddr_in * sin,
               int scrub);
 
+void in_ifdetach(struct ifnet * ifp);
+
 struct in_ifaddr * in_iaonnetof(u_long net);
 
 int in_broadcast(struct in_addr in);
+struct in_ifaddr *in_readyia(struct in_ifaddr *ia);
 
+/* IPv4 starts and stops while the stack runs (netinet/in_proto.c) */
+void in_attach_running(void);
+int in_detach_all(void);
+void in_family_defaults(void);	/* in_family.c */

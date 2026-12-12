@@ -40,6 +40,19 @@ static FILE *my_popen(const char *command, const char *file)
     return pipe;
 }
 
+/* The target nm without NM_NAME's options: the symbol scans below need the
+   defined symbols too, and the host's plain "nm" may not read target ELF. */
+static FILE *nm_popen(const char *file)
+{
+    size_t len = strcspn(NM_NAME, " ");
+    char cmd[sizeof(NM_NAME)];
+
+    memcpy(cmd, NM_NAME, len);
+    cmd[len] = '\0';
+
+    return my_popen(cmd, file);
+}
+
 /*
     The following routines are slow, but do the work and are the simplest to write down.
     All this will get integrated into the linker anyway, so there's no point
@@ -68,7 +81,7 @@ void collect_libs(const char *file, setnode **liblist_ptr)
     unsigned long offset;
     char type;
 
-    FILE *pipe = my_popen("nm ", file);
+    FILE *pipe = nm_popen(file);
 
     while (fgets(buff, sizeof(buff), pipe)) {
         struct setnode *node;
@@ -122,7 +135,7 @@ void collect_extra(const char *file, setnode **liblist_ptr)
     char type;
     int pthread_added = 0;
 
-    FILE *pipe = my_popen("nm ", file);
+    FILE *pipe = nm_popen(file);
 
     while (fgets(buff, sizeof(buff), pipe)) {
         struct setnode *node;
@@ -136,8 +149,7 @@ void collect_extra(const char *file, setnode **liblist_ptr)
         if ((strncmp(secname, "__cxa_pure_virtual", 18) == 0) &&
             (type == 'w'))
         {
-            objname = calloc(strlen(OBJLIBDIR)+strlen(AROSOBJ_CXXPUREVIRT)+2, 1);
-            sprintf(objname, "%s/%s", OBJLIBDIR, AROSOBJ_CXXPUREVIRT);
+            objname = objlib_path(AROSOBJ_CXXPUREVIRT);
         }
         else if ((strncmp(secname, "pthread_", 8) == 0) &&
             (type == 'U') && !pthread_added)
@@ -151,8 +163,7 @@ void collect_extra(const char *file, setnode **liblist_ptr)
              * the libpthread archive from the lib/ dir so ld can pull the
              * required members on demand.
              */
-            objname = calloc(strlen(OBJLIBDIR)+strlen(AROSLIB_PTHREAD)+2, 1);
-            sprintf(objname, "%s/%s", OBJLIBDIR, AROSLIB_PTHREAD);
+            objname = objlib_path(AROSLIB_PTHREAD);
             pthread_added = 1;
 
             if (getenv("COLLECT_AROS_DEBUG") != NULL)
@@ -275,6 +286,50 @@ int has_undefined_symbols(const char *file)
     {
         result = 1;
         break;
+    }
+
+    pclose(pipe);
+
+    return result;
+}
+
+int has_library_references(const char *file)
+{
+    char line[4096];
+    char *cmd;
+    int result = 0;
+    int skipping = 0;
+
+    cmd = make_nm_command(0, 0);
+    FILE *pipe = my_popen(cmd, file);
+    free(cmd);
+
+    while (fgets(line, sizeof(line), pipe) != NULL)
+    {
+        int complete = (strchr(line, '\n') != NULL);
+
+        /* A line longer than the buffer arrives in pieces; the pieces
+           after the first are not symbols of their own. */
+        if (!skipping && !result && !is_weak_undefined(line))
+        {
+            char *name = line;
+
+            /* "U name": skip the type letter */
+            while (*name == ' ' || *name == '\t')
+                name++;
+            if (name[0] != '\0' && (name[1] == ' ' || name[1] == '\t'))
+                name++;
+            while (*name == ' ' || *name == '\t')
+                name++;
+
+            /* a name cut off by the buffer is no name of the linker script */
+            name[strcspn(name, " \t\r\n")] = '\0';
+
+            if (name[0] != '\0' && !ldscript_defines(name))
+                result = 1;
+        }
+
+        skipping = !complete;
     }
 
     pclose(pipe);

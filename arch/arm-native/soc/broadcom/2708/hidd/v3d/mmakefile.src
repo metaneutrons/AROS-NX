@@ -218,7 +218,7 @@ USER_CFLAGS += $(NOWARN_CFLAGS)
 # Build combined Mesa V3D driver archive
 COMBINED_V3D_SOURCES := $(V3D_SOURCES) $(V3DX_SOURCES) $(BROADCOM_COMPILER_SOURCES) $(BROADCOM_COMMON_SOURCES)
 
-#MM linklibs-gallium_v3d : linklibs-gallium_v3d-gen-cle linklibs-gallium_v3d-gen-v3dx linklibs-gallium_v3d-gen-nir mesa3d-linklib-mesautil-generated mesa3d-linklib-compiler-generated
+#MM linklibs-gallium_v3d : linklibs-gallium_v3d-gen-cle linklibs-gallium_v3d-gen-v3dx linklibs-gallium_v3d-gen-nir
 
 %build_linklib mmake=linklibs-gallium_v3d libname=gallium_v3d libdir=$(top_libdir) \
     objdir=$(top_builddir)/gallium_v3d files="$(COMBINED_V3D_SOURCES)"
@@ -244,7 +244,10 @@ $(top_libdir)/libgallium_v3d_gca.a : $(top_libdir)/libgallium_v3d.a \
 	$(Q)$(GCA_OBJCOPY) --redefine-syms=$(GCA_GENDIR)/gca_redefs.txt \
 		$(top_libdir)/libgallium_v3d.a $@
 	$(Q)$(GCA_AR) rs $@ $(GCA_GENDIR)/gca_bind.o $(GCA_GENDIR)/gca_glue.o
-	$(Q)cat $(GCA_GENDIR)/gca_private.list | xargs $(GCA_AR) rs $@
+	$(Q)for o in `cat $(GCA_GENDIR)/gca_private.list` ; do \
+	    $(GCA_OBJCOPY) --redefine-syms=$(GCA_GENDIR)/gca_redefs.txt $$o $$o.gca && \
+	    $(GCA_AR) rs $@ $$o.gca ; \
+	done
 
 #MM
 linklibs-gallium_v3d-gca : $(top_libdir)/libgallium_v3d_gca.a

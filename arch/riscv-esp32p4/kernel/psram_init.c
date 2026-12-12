@@ -54,9 +54,6 @@ P4_SRAMDATA static uint32_t p4_rd_dummy    = P4_PSRAM_RD_DUMMY_SLOW;
 P4_SRAMDATA static uint32_t p4_wr_dummy    = P4_PSRAM_WR_DUMMY_SLOW;
 P4_SRAMDATA static unsigned int p4_cmd_timeouts;
 P4_SRAMDATA static unsigned int p4_fsm_recoveries;
-#ifdef P4_PSRAM_TIMEOUT_TEST
-P4_SRAMDATA static unsigned char p4_timeout_test_pending;
-#endif
 
 /*
  * VDDO_PSRAM is a separate on-chip supply, not the HP CPU bias adjusted by
@@ -805,13 +802,6 @@ P4_SRAMCODE static int p4_psram_cmd_start(unsigned char *rx,
        hardware-revision headers specify. */
     misc = p4_r32(P4_MSPI_MISC(base));
     p4_w32(P4_MSPI_MISC(base), (misc & ~3UL) | ((~cs_mask) & 3UL));
-#ifdef P4_PSRAM_TIMEOUT_TEST
-    if (p4_timeout_test_pending)
-    {
-        p4_timeout_test_pending = 0;
-        start_bit = P4_MSPI_CMD_STUCK_TEST;
-    }
-#endif
     p4_w32(P4_MSPI_CMD(base), p4_r32(P4_MSPI_CMD(base)) | start_bit);
 
     asm volatile("csrr %0, mcycle" : "=r"(start));
@@ -1151,20 +1141,7 @@ P4_SRAMCODE int krnPSRAMRoundTrip(uint32_t *back)
  * A hang therefore shows as a truncated run of digits, and the last one printed
  * is the last stage entered.  Silent unless P4_PSRAM_TRACE is defined.
  */
-#ifdef P4_PSRAM_TRACE
-P4_SRAMCODE static void psram_mark(char c)
-{
-    unsigned int spins = 400000;
-
-    while (spins-- &&
-           !(p4_r32(P4_USJ_BASE + P4_USJ_EP1_CONF) & P4_USJ_IN_EP_DATA_FREE))
-        ;
-    p4_w32(P4_USJ_BASE + P4_USJ_EP1, (unsigned long)(unsigned char)c);
-    p4_w32(P4_USJ_BASE + P4_USJ_EP1_CONF, P4_USJ_WR_DONE);
-}
-#else
 #define psram_mark(c)   do { } while (0)
-#endif
 
 P4_SRAMCODE int krnPSRAMBringUp(struct P4PSRAMInfo *info,
                                 unsigned long target_hz)
@@ -1206,9 +1183,6 @@ P4_SRAMCODE int krnPSRAMBringUp(struct P4PSRAMInfo *info,
     info->global_reset_cmd = 0;
     p4_cmd_timeouts = 0;
     p4_fsm_recoveries = 0;
-#ifdef P4_PSRAM_TIMEOUT_TEST
-    p4_timeout_test_pending = 0;
-#endif
 
     fast = target_hz > 80000000UL;
     info->fast_requested = (unsigned char)fast;
@@ -1335,17 +1309,6 @@ P4_SRAMCODE int krnPSRAMBringUp(struct P4PSRAMInfo *info,
             */
             psram_mark('8');
             mode_ok = krnPSRAMModeInit();
-
-#ifdef P4_PSRAM_TIMEOUT_TEST
-            /* Make exactly one command use a bit hardware never self-clears.
-               Its bounded failure must reset the FSM; the ordinary round-trip
-               and identify immediately below prove the next command works. */
-            if (attempt == 0 && mode_ok)
-            {
-                p4_timeout_test_pending = 1;
-                (void)krnPSRAMIdentify(&vendor, &density);
-            }
-#endif
 
             psram_mark('9');
             info->connected = mode_ok && krnPSRAMRoundTrip(&back) ? 1 : 0;

@@ -12,7 +12,7 @@ ifeq ($(OPT_LLVM),)
 ifneq ($(TARGET_LLVM_VER),)
 OPT_LLVM := $(TARGET_LLVM_VER)
 else
-OPT_LLVM := 23.1.0
+OPT_LLVM := 11.0.0
 endif
 endif
 
@@ -180,7 +180,6 @@ else
 endif
 
 LLVM_COMMON_CMAKEOPTIONS := \
-    -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DLLVM_TARGETS_TO_BUILD=$(LLVM_TARGET_CPU) \
     -DLLVM_DEFAULT_TARGET_TRIPLE=$(AROS_TARGET_CPU)-unknown-aros \
@@ -220,12 +219,16 @@ LLVM_NO_PROBE_LIBS := \
     -DHAVE_LIBDL:INTERNAL=0 \
     -DHAVE_LIBRT:INTERNAL=0
 
-# Gallivm's C++ memory manager and object cache derive from LLVM classes.
-# Their target-side bases must supply genuine RTTI objects, not local stubs.
+# Target-side libraries and tools run on AROS. Keep host TableGen separate.
+# LLVM_TARGET_ARCH takes a CPU name, not the LLVM backend name (e.g. RISCV).
+LLVM_AROS_CMAKEOPTIONS := \
+    -DLLVM_HOST_TRIPLE=$(AROS_TARGET_CPU)-unknown-aros \
+    -DLLVM_TARGET_ARCH=$(subst ppc,powerpc,$(AROS_TARGET_CPU))
+
 LLVM_TARGET_CMAKEOPTIONS := \
     $(LLVM_COMMON_CMAKEOPTIONS) \
+    $(LLVM_AROS_CMAKEOPTIONS) \
     $(LLVM_NO_PROBE_LIBS) \
-    -DLLVM_ENABLE_RTTI=ON \
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
     -DUNIX=ON \
     -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
@@ -236,10 +239,13 @@ LLVM_TARGET_CMAKEOPTIONS := \
     -DLLVM_BUILD_UTILS=OFF \
     -DLLVM_TABLEGEN=$(LLVM_TBLGEN)
 
+# The install prefix is the AROS one (/Developer), so the install is staged
+# into the AROS tree through DESTDIR, as %build_with_cmake does for its own
+# install command.
 %build_with_cmake mmake=workbench-libs-llvm package=target srcdir=$(LLVM_SRCDIR) \
     gendir=$(GENDIR)/$(CURDIR) prefix="$(AROS_DEVELOPER)" \
     cmakebuildcmd="$(CMAKE) --build $(LLVM_NATIVE_BUILDDIR)" \
-    cmakeinstallcmd="$(CMAKE) --install $(LLVM_NATIVE_BUILDDIR)" \
+    cmakeinstallcmd="DESTDIR=$(AROSDIR) $(CMAKE) --install $(LLVM_NATIVE_BUILDDIR)" \
     extracflags="-D_GNU_SOURCE" extracxxflags="-D_GNU_SOURCE" \
     extraoptions="$(LLVM_TARGET_CMAKEOPTIONS)"
 
@@ -250,6 +256,7 @@ LLVM_TARGET_CMAKEOPTIONS := \
 
 LLVM_TOOLS_CMAKEOPTIONS := \
     $(LLVM_COMMON_CMAKEOPTIONS) \
+    $(LLVM_AROS_CMAKEOPTIONS) \
     $(LLVM_NO_PROBE_LIBS) \
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
     -DUNIX=ON \

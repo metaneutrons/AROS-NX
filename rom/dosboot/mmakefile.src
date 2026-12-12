@@ -7,11 +7,12 @@ NOMEDIA_IMAGE := nomedia
 #  - m68k / native Amiga has PLANAR display hardware. Emit native planar bitplanes
 #    so the image can be drawn with BltBitMap (blitter, planar->planar). The
 #    alternative - per-pixel chunky->planar C2P on a 7MHz 68000 - is prohibitively
-#    slow (~seconds per full-image draw).
+#    slow (~seconds per full-image draw). LZ packed (-pz): 1.6 KB less ROM than
+#    byterun1, still unpacked once.
 #  - other targets (x86/x64 etc.) have a CHUNKY framebuffer, so keep the chunky
 #    emit: WriteChunkyPixels writes chunky->chunky with no planar conversion at all.
 ifeq ($(AROS_TARGET_CPU),m68k)
-NOMEDIA_ILBMTOC_FLAGS := -p
+NOMEDIA_ILBMTOC_FLAGS := -pz
 else
 NOMEDIA_ILBMTOC_FLAGS :=
 endif
@@ -27,21 +28,6 @@ USER_CPPFLAGS := \
                -D__OOP_NOLIBBASE__ \
                -D__OOP_NOATTRBASES__ \
                -D__OOP_NOMETHODBASES__
-
-#
-# As for dos.library, the D() macros are gated on a make variable as well as on
-# an edit to this file, so a cross build can ask for them:
-#
-#   gmake kernel-dosboot DOSBOOT_DEBUG=1
-#
-# This module's initialisation is the one that does not return: it either boots
-# or retries for ever.  Its own narration - which boot nodes it found, which it
-# chose, what the bootblock said - is therefore the only account of a boot that
-# failed, and on a headless platform there is nothing else to read.
-#
-ifeq ($(DOSBOOT_DEBUG),1)
-USER_CPPFLAGS += -DDEBUG=1
-endif
 USER_INCLUDES := -I$(SRCDIR)/rom/devs -I$(GENDIR)/$(CURDIR)/dosboot
 USER_LDFLAGS := -static
 
@@ -55,7 +41,7 @@ endif
 
 $(GENDIR)/$(CURDIR)/dosboot/bootanim_nomedia.d : $(GENDIR)/$(CURDIR)/dosboot/nomedia_image.h
 
-$(GENDIR)/$(CURDIR)/dosboot/nomedia_image.h : $(NOMEDIA_IMAGE).ilbm
+$(GENDIR)/$(CURDIR)/dosboot/nomedia_image.h : $(NOMEDIA_IMAGE).ilbm $(SRCDIR)/$(CURDIR)/mmakefile.src $(ILBMTOC)
 	@$(ECHO) "Creating   $@..."
 	@$(ILBMTOC) $(NOMEDIA_ILBMTOC_FLAGS) $< >$@
 

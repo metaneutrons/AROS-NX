@@ -16,6 +16,9 @@
 #include <proto/exec.h>
 #include <proto/kernel.h>
 
+#define AROS_NO_ATOMIC_OPERATIONS
+#include <exec_platform.h>
+
 #include "kernel_cpu.h"
 #include "kernel_intern.h"
 #include "kernel_scheduler.h"
@@ -157,6 +160,14 @@ void cache_clear_e(void *addr, uint64_t length, uint64_t flags)
     }
 }
 
+/* PM watchdog block: BCM2712 has it at /soc/watchdog@7d200000 */
+static uintptr_t pm_base(void)
+{
+    uintptr_t base = (uintptr_t)__arm_arosintern.ARMI_PeripheralBase;
+
+    return base + ((__arm_arosintern.ARMI_Platform == 0x2712) ? 0x1200000 : 0x100000);
+}
+
 void handle_syscall(void *regs)
 {
     uint64_t esr;
@@ -171,7 +182,7 @@ void handle_syscall(void *regs)
 
     D(bug("[Kernel] ## SVC %d @ 0x%p\n", svc_no, ((struct ExceptionContext *)regs)->pc));
 
-    if (svc_no <= SC_USERSTATE || svc_no == SC_REBOOT || svc_no == SC_POWEROFF)
+    if (svc_no <= SC_REMSWITCH || svc_no == SC_REBOOT || svc_no == SC_POWEROFF)
     {
         DREGS(cpu_DumpRegs(regs));
 
@@ -216,11 +227,16 @@ void handle_syscall(void *regs)
                 D(bug("[Kernel] ## USERSTATE... (0x%lx ->", ((struct ExceptionContext *)regs)->cpsr));
                 /*
                  * Counterpart of SC_SUPERSTATE: return the caller to EL1t
-                 * (task mode) and re-enable IRQs. The caller (exec's
-                 * UserState()) restores SP_EL0 itself after the SVC.
+                 * (task mode). The IRQ/FIQ mask follows the Disable()
+                 * nesting: Enable() at EL1h does not unmask, and the task
+                 * may have called SuperState() under its own Disable().
+                 * The caller (exec's UserState()) restores SP_EL0 itself
+                 * after the SVC.
                  */
-                ((struct ExceptionContext *)regs)->cpsr &= ~(CPUMODE_MASK | PSTATE_I_BIT);
+                ((struct ExceptionContext *)regs)->cpsr &= ~(CPUMODE_MASK | PSTATE_I_BIT | PSTATE_F_BIT);
                 ((struct ExceptionContext *)regs)->cpsr |= CPUMODE_USER;
+                if (IDNESTCOUNT_GET >= 0)
+                    ((struct ExceptionContext *)regs)->cpsr |= PSTATE_I_BIT | PSTATE_F_BIT;
                 D(bug(" 0x%lx)\n", ((struct ExceptionContext *)regs)->cpsr));
                 break;
             }
@@ -243,7 +259,7 @@ void handle_syscall(void *regs)
                  * not work here: 0 is ordinary boot memory on AArch64,
                  * not a reset vector.
                  */
-                uintptr_t pm = (uintptr_t)__arm_arosintern.ARMI_PeripheralBase + 0x100000;
+                uintptr_t pm = pm_base();
                 uint32_t rstc = rd32le(pm + 0x1c);          /* PM_RSTC */
                 wr32le(pm + 0x24, 0x5a000000 | 10);         /* PM_WDOG: short timeout */
                 wr32le(pm + 0x1c, 0x5a000000 | (rstc & ~0x30) | 0x20); /* full reset */
@@ -262,7 +278,7 @@ void handle_syscall(void *regs)
                  * low-power state instead. The partition number lives in
                  * the even bits of PM_RSTS, so 63 is 0x555.
                  */
-                uintptr_t pm = (uintptr_t)__arm_arosintern.ARMI_PeripheralBase + 0x100000;
+                uintptr_t pm = pm_base();
                 uint32_t rsts = rd32le(pm + 0x20);          /* PM_RSTS */
                 uint32_t rstc;
 

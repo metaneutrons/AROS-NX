@@ -10,7 +10,7 @@ ifeq ($(OPT_LLVM),)
 ifneq ($(TARGET_LLVM_VER),)
 OPT_LLVM := $(TARGET_LLVM_VER)
 else
-OPT_LLVM := 23.1.0
+OPT_LLVM := 11.0.0
 endif
 endif
 LLVM_VERSION_MAJOR := $(word 1,$(subst ., ,$(OPT_LLVM)))
@@ -100,7 +100,6 @@ USER_INCLUDES += \
 USER_CPPFLAGS += -DGALLIUM_LLVMPIPE -DDRAW_LLVM_AVAILABLE=1 -DLLVM_AVAILABLE \
                  -DHAVE_LLVM=$(LLVM_VERSION_HEX) \
                  -DMESA_LLVM_VERSION_STRING=\"$(OPT_LLVM)\" \
-                 -DGALLIVM_USE_ORCJIT=0 -DLLVM_IS_SHARED=0 \
                  -DPACKAGE_VERSION=\"$(MESAGLVERSION)\" \
                  -D__AROS__
 USER_CFLAGS += $(MESA_NOWARNFLAGS)

@@ -42,14 +42,12 @@ AROS_TARGET_BOOTLOADER        := @aros_target_bootloader@
 
 TARGET_USELOGRES              := @with_log_resource@
 TARGET_UNITTESTS              := @aros_config_unittests@
+# Host-side tests (make test-host) join "test" only when this is yes. Fixed
+# here for now; meant to be set by a future --enable-host-tests option.
+TARGET_HOSTTESTS              := no
 
 PCI_HIDD_TARGET               := @pci_hidd_target@
 CROSSTOOLS_TARGET             := @crosstools_target@
-# `--enable-toolchain-release` is intentionally producer-only. Its empty
-# Ports edge leaves the core/generated architecture headers in place while
-# allowing the temporary runtime SDK to avoid unrelated fetched Ports.
-AROS_TOOLCHAIN_RELEASE         := @aros_toolchain_release@
-CROSSTOOLS_PORTS_INCLUDES      := @crosstools_ports_includes@
 OBJC_TARGET                   := @objc_target@
 JAVA_TARGET                   := @java_target@
 JPEGXL_TOOLCHAINSUPPORT       := @jpegxl_toolchainsupport@

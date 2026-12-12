@@ -1,0 +1,1684 @@
+/*
+    Copyright (C) 2026, The AROS Development Team. All rights reserved.
+
+    m68kemu.library — device I/O for m68k programs. The program's IORequest
+    (m68k layout) has a native twin; fields are copied in before each call
+    and out after it. io_Device is an m68k device base whose BeginIO and
+    AbortIO vectors (and timer.device's functions) are thunks.
+*/
+
+#include <aros/debug.h>
+#include <aros/asmcall.h>
+#include <exec/types.h>
+#include <exec/memory.h>
+#include <exec/io.h>
+#include <exec/lists.h>
+#include <exec/ports.h>
+#include <exec/errors.h>
+#include <exec/interrupts.h>
+#include <devices/timer.h>
+#include <devices/audio.h>
+#include <devices/input.h>
+#include <devices/inputevent.h>
+#include <proto/exec.h>
+#if defined(__AROSEXEC_SMP__)
+#include <proto/kernel.h>
+#endif
+#include <proto/dos.h>
+#include <proto/timer.h>
+#define __CONSOLE_NOLIBBASE__
+#include <proto/console.h>
+#include <proto/alib.h>
+#include <string.h>
+
+#include "m68kemu_intern.h"
+#include "m68kemu_shadow.h"
+#include "m68kemu_thunks.h"
+
+void *shadow_lookup(struct M68KEmuContext *ctx, ULONG m68k_addr);
+
+/* m68k IORequest: Message 0..19 (mn_ReplyPort 14), io_Device 20, io_Unit 24,
+   io_Command 28, io_Flags 30, io_Error 31; IOStdReq: io_Actual 32,
+   io_Length 36, io_Data 40, io_Offset 44; timerequest: tv_secs 32, tv_micro 36 */
+#define IO_MSGTYPE    8
+#define IO_MSGPRI     9
+#define IO_REPLYPORT 14
+#define IO_DEVICE    20
+#define IO_UNIT      24
+#define IO_COMMAND   28
+#define IO_FLAGS     30
+#define IO_ERROR     31
+#define IO_ACTUAL    32
+#define IO_LENGTH    36
+#define IO_DATA      40
+#define IO_OFFSET    44
+
+/* Distinct from Intuition's Window->UserPort (4), ExecBase list (17) and generated layouts (20+) */
+#define SHADOW_PORT_TWIN 19
+
+enum { DEV_STD, DEV_TIMER, DEV_AUDIO, DEV_INPUT, DEV_CONSOLE };
+
+/* m68k IOAudio after the IORequest: ioa_AllocKey 32, ioa_Data 34,
+   ioa_Length 38, ioa_Period 42, ioa_Volume 44, ioa_Cycles 46 */
+#define IOA_ALLOCKEY 32
+#define IOA_DATA     34
+#define IOA_LENGTH   38
+#define IOA_PERIOD   42
+#define IOA_VOLUME   44
+#define IOA_CYCLES   46
+#define IOA_WRITEMSG 48
+#define IOA_SIZE     68
+
+/* devices whose request layout is translated; any other fails to open
+   rather than handing a native device an m68k structure */
+static const struct { const char *name; UBYTE kind; } known_devices[] = {
+    { "timer.device", DEV_TIMER },
+    { "audio.device", DEV_AUDIO },
+    { "console.device", DEV_CONSOLE },
+    { "input.device", DEV_INPUT },
+    { "keyboard.device", DEV_STD },
+    { "gameport.device", DEV_STD },
+    { "trackdisk.device", DEV_STD },
+    { "clipboard.device", DEV_STD },
+    { NULL, 0 }
+};
+
+static struct M68KIoMap *io_find(struct M68KEmuContext *ctx, ULONG m68k)
+{
+    ULONG i;
+    for (i = 0; i < M68KEMU_MAX_IOREQS; i++)
+        if (ctx->ioreqs[i].m68k == m68k && ctx->ioreqs[i].native) return &ctx->ioreqs[i];
+    return NULL;
+}
+
+ULONG m68k_ioreq_of(struct M68KEmuContext *ctx, APTR native)
+{
+    ULONG i;
+    for (i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (m->native && m->native == native)
+            return m->m68k;
+        if (m->native && m->kind == DEV_AUDIO &&
+            native == &((struct IOAudio *)m->native)->ioa_WriteMsg)
+            return m->m68k + IOA_WRITEMSG;
+    }
+    return 0;
+}
+
+static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);
+static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags);
+static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task);
+
+static BOOL input_handler_command(const struct M68KIoMap *m)
+{
+    return m->kind == DEV_INPUT &&
+           (m->native->io_Command == IND_ADDHANDLER || m->native->io_Command == IND_REMHANDLER);
+}
+
+static void io_in(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    struct IORequest *io = m->native;
+    ULONG a = m->m68k;
+    io->io_Command = m68k_read16(ctx, a + IO_COMMAND);
+    io->io_Flags   = ctx->mem[a + IO_FLAGS];
+    if (m->kind == DEV_TIMER)
+    {
+        struct timerequest *tr = (struct timerequest *)io;
+        tr->tr_time.tv_secs  = m68k_read32(ctx, a + IO_ACTUAL);
+        tr->tr_time.tv_micro = m68k_read32(ctx, a + IO_LENGTH);
+    }
+    else if (m->kind == DEV_AUDIO)
+    {
+        struct IOAudio *ia = (struct IOAudio *)io;
+        ULONG data = m68k_read32(ctx, a + IOA_DATA);
+        io->io_Message.mn_Node.ln_Pri = (BYTE)ctx->mem[a + IO_MSGPRI];
+        io->io_Unit      = (struct Unit *)(IPTR)m68k_read32(ctx, a + IO_UNIT);
+        ia->ioa_AllocKey = (WORD)m68k_read16(ctx, a + IOA_ALLOCKEY);
+        ia->ioa_Data     = data ? m68k_to_host(ctx, data) : NULL;
+        ia->ioa_Length   = m68k_read32(ctx, a + IOA_LENGTH);
+        ia->ioa_Period   = m68k_read16(ctx, a + IOA_PERIOD);
+        ia->ioa_Volume   = m68k_read16(ctx, a + IOA_VOLUME);
+        ia->ioa_Cycles   = m68k_read16(ctx, a + IOA_CYCLES);
+    }
+    else
+    {
+        struct IOStdReq *sr = (struct IOStdReq *)io;
+        ULONG data = m68k_read32(ctx, a + IO_DATA);
+        sr->io_Length = m68k_read32(ctx, a + IO_LENGTH);
+        sr->io_Data   = data ? m68k_to_host(ctx, data) : NULL;
+        sr->io_Offset = m68k_read32(ctx, a + IO_OFFSET);
+    }
+}
+
+static void audio_mirror_unported_start(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    struct IOAudio *audio = (struct IOAudio *)m->native;
+    struct Message *start = &audio->ioa_WriteMsg;
+
+    if (audio->ioa_Request.io_Command == CMD_WRITE &&
+        (audio->ioa_Request.io_Flags & ADIOF_WRITEMESSAGE) &&
+        !start->mn_ReplyPort && start->mn_Node.ln_Type == NT_FREEMSG &&
+        m68k_in_mem(ctx, m->m68k, IOA_SIZE))
+        ctx->mem[m->m68k + IOA_WRITEMSG + IO_MSGTYPE] = NT_FREEMSG;
+}
+
+void m68k_ioreq_out(struct M68KEmuContext *ctx, APTR native)
+{
+    ULONG a = m68k_ioreq_of(ctx, native), i;
+    struct IORequest *io = native;
+    if (!a) return;
+    for (i = 0; i < M68KEMU_MAX_IOREQS; i++)
+        if (ctx->ioreqs[i].native == native) break;
+    if (i == M68KEMU_MAX_IOREQS) return;
+    ctx->ioreqs[i].pending = FALSE;
+    ctx->mem[a + IO_ERROR] = (UBYTE)io->io_Error;
+    ctx->mem[a + IO_FLAGS] = io->io_Flags;
+    if (ctx->ioreqs[i].kind == DEV_TIMER)
+    {
+        struct timerequest *tr = (struct timerequest *)io;
+        m68k_write32(ctx, a + IO_ACTUAL, tr->tr_time.tv_secs);
+        m68k_write32(ctx, a + IO_LENGTH, tr->tr_time.tv_micro);
+    }
+    else if (ctx->ioreqs[i].kind == DEV_AUDIO)
+    {
+        struct IOAudio *ia = (struct IOAudio *)io;
+        ctx->mem[a + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
+        audio_mirror_unported_start(ctx, &ctx->ioreqs[i]);
+        m68k_write32(ctx, a + IO_UNIT, (ULONG)(IPTR)io->io_Unit);
+        m68k_write16(ctx, a + IOA_ALLOCKEY, (UWORD)ia->ioa_AllocKey);
+        m68k_write32(ctx, a + IOA_LENGTH, ia->ioa_Length);
+        if (io->io_Command == CMD_READ)
+            m68k_write32(ctx, a + IOA_DATA, m68k_ioreq_of(ctx, ia->ioa_Data));
+        if (io->io_Command == ADCMD_ALLOCATE && !io->io_Error && io->io_Unit)
+            m68k_paula_attach(ctx, io);
+        else if (io->io_Command == ADCMD_FREE && m68k_paula_holder(ctx, io))
+            m68k_paula_free(ctx);
+    }
+    else
+    {
+        if (input_handler_command(&ctx->ioreqs[i]))
+            ctx->mem[a + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
+        m68k_write32(ctx, a + IO_ACTUAL, ((struct IOStdReq *)io)->io_Actual);
+    }
+}
+
+/* The start and final replies refer to distinct guest messages. */
+ULONG m68k_ioreq_getmsg(struct M68KEmuContext *ctx, struct Message *msg)
+{
+    ULONG addr = m68k_ioreq_of(ctx, msg);
+    struct M68KIoMap *m;
+
+    if (!addr)
+        return 0;
+    m = io_find(ctx, addr);
+    if (m && msg == &m->native->io_Message)
+    {
+        if (m->kind != DEV_AUDIO || m->pending)
+            m68k_ioreq_out(ctx, msg);
+        if (m->kind != DEV_AUDIO && !input_handler_command(m))
+            return addr;
+    }
+    ctx->mem[addr + IO_MSGTYPE] = msg->mn_Node.ln_Type;
+    msg->mn_Node.ln_Type = NT_FREEMSG;
+    return addr;
+}
+
+ULONG shadow_register(struct M68KEmuContext *ctx, ULONG m68k_addr, void *native, UWORD type);
+
+/* the native side of a program's reply port: a port it made itself in m68k
+   memory (CreatePort, AllocSignal + AddPort) gets a native twin on the same
+   task and signal bit, registered as its shadow so WaitPort/GetMsg find it */
+struct MsgPort *m68k_port_twin(struct M68KEmuContext *ctx, ULONG mport, BOOL *own)
+{
+    struct MsgPort *port;
+
+    *own = FALSE;
+    if (!mport)
+    {
+        *own = TRUE;
+        return CreateMsgPort();
+    }
+    if ((port = (struct MsgPort *)shadow_lookup(ctx, mport)))
+        return port;
+    port = AllocVec(sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!port)
+        return NULL;
+    port->mp_Node.ln_Type = NT_MSGPORT;
+    port->mp_Flags = PA_SIGNAL;
+    port->mp_SigBit = ctx->mem[mport + 15];
+    port->mp_SigTask = FindTask(NULL);
+#if defined(__AROSEXEC_SMP__)
+    {
+        APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+        (void)KernelBase;   /* used by the KrnSpinInit() macro */
+        KrnSpinInit(&port->mp_SpinLock);
+    }
+#endif
+    NEWLIST(&port->mp_MsgList);
+    if (!shadow_register(ctx, mport, port, SHADOW_PORT_TWIN))
+    {
+        FreeVec(port);
+        return NULL;
+    }
+    ctx->num_port_twins++;
+    return port;
+}
+
+/* Mark a port twin that an untracked native holder (Window->UserPort,
+   commodities object, WBStartup carrier, SendPkt) adopted: if its guest block
+   is freed it is still forgotten and disarmed, but it stays allocated past
+   M68KEmu_DestroyContext() because context teardown does not close those.
+   A twin is on no Exec list, so its node is free for this: ln_Pri is the pin
+   flag and ln_Succ links the retired twins. */
+void m68k_port_twin_pin(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    if (!port)
+        return;
+    for (ULONG i = 0; i < (ULONG)ctx->num_shadows; i++)
+        if (ctx->shadow_map[i].type == SHADOW_PORT_TWIN &&
+            ctx->shadow_map[i].native_ptr == port)
+        {
+            port->mp_Node.ln_Pri = 1;
+            return;
+        }
+}
+
+/* A NULL guest reply port still needs a native queue. Bind its wakeup
+   only while a synchronous native call may wait for a reply. */
+static void io_port_task(struct MsgPort *port, struct Task *task)
+{
+#if defined(__AROSEXEC_SMP__)
+    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+    (void)KernelBase;   /* used by the KrnSpinLock() and KrnSpinUnLock() macros */
+
+    /* ReplyMsg snapshots the port's action and task under this lock. */
+    Disable();
+    KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    port->mp_SigTask = task;
+    port->mp_Flags = task ? PA_SIGNAL : PA_IGNORE;
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinUnLock(&port->mp_SpinLock);
+    Enable();
+#endif
+}
+
+/* Guest memory [start, end) is returning to the heap. Forget any native port
+   twin whose guest MsgPort lived in that range so a later port allocated at
+   the same address gets a fresh twin on the new task and signal bit. Keep the
+   old native port allocated and disarmed (PA_IGNORE, mp_SigTask NULL) so any
+   late reply from an in-flight request or external native caller lands safely
+   without signalling the old task or using freed memory. Unpinned twins go on
+   ctx->retired_twins to be freed in M68KEmu_DestroyContext() once teardown has
+   stopped what can still reply to them. */
+void m68k_port_twins_freed(struct M68KEmuContext *ctx, ULONG start, ULONG end)
+{
+    ULONG i = 0;
+    UWORD left = 0;
+
+    while (i < (ULONG)ctx->num_shadows)
+    {
+        ULONG addr = ctx->shadow_map[i].m68k_addr;
+
+        if (ctx->shadow_map[i].type == SHADOW_PORT_TWIN &&
+            addr >= start && addr < end)
+        {
+            struct MsgPort *port = (struct MsgPort *)ctx->shadow_map[i].native_ptr;
+
+            ctx->shadow_map[i] = ctx->shadow_map[--ctx->num_shadows];
+            if (port)
+            {
+                io_port_task(port, NULL);
+                if (!port->mp_Node.ln_Pri)
+                {
+                    port->mp_Node.ln_Succ = (struct Node *)ctx->retired_twins;
+                    ctx->retired_twins = port;
+                }
+            }
+            continue;
+        }
+        if (ctx->shadow_map[i].type == SHADOW_PORT_TWIN)
+            left++;
+        i++;
+    }
+    /* The walk saw every entry: the count is exact again, even if a
+       shadow_remove() elsewhere dropped a twin without counting it. */
+    ctx->num_port_twins = left;
+}
+
+static BOOL port_twin_in_ioreqs(struct M68KEmuContext *ctx, struct MsgPort *port)
+{
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (!m->native)
+            continue;
+        if (m->native->io_Message.mn_ReplyPort == port)
+            return TRUE;
+        if (m->kind == DEV_AUDIO &&
+            ((struct IOAudio *)m->native)->ioa_WriteMsg.mn_ReplyPort == port)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Called from M68KEmu_DestroyContext() after input handlers, audio requests
+   and DOS notifications have ended. Free every unpinned retired twin that no
+   remaining open IORequest still names as its reply port; non-audio devices
+   left open are not closed by context teardown, so twins they still name stay
+   allocated and disarmed. */
+void m68k_port_twins_cleanup(struct M68KEmuContext *ctx)
+{
+    struct MsgPort *port = ctx->retired_twins;
+
+    ctx->retired_twins = NULL;
+    while (port)
+    {
+        struct MsgPort *next = (struct MsgPort *)port->mp_Node.ln_Succ;
+
+        port->mp_Node.ln_Succ = NULL;
+        if (!port_twin_in_ioreqs(ctx, port))
+            FreeVec(port);
+        port = next;
+    }
+}
+
+static struct MsgPort *io_reply_port(struct M68KEmuContext *ctx, ULONG addr, BOOL *own)
+{
+    struct MsgPort *port;
+
+    if (addr)
+        return m68k_port_twin(ctx, addr, own);
+    *own = TRUE;
+    port = AllocVec(sizeof(*port), MEMF_PUBLIC | MEMF_CLEAR);
+    if (port)
+    {
+        port->mp_Node.ln_Type = NT_MSGPORT;
+        port->mp_SigBit = SIGB_M68KEMU;
+#if defined(__AROSEXEC_SMP__)
+        APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
+        (void)KernelBase;   /* used by the KrnSpinInit() macro */
+        KrnSpinInit(&port->mp_SpinLock);
+#endif
+        NEWLIST(&port->mp_MsgList);
+        io_port_task(port, NULL);
+    }
+    return port;
+}
+
+static BOOL audio_copy_idle(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    if (!m->audio_owner || ((struct IOAudio *)m->native)->ioa_WriteMsg.mn_Node.ln_Type == NT_REPLYMSG)
+        return FALSE;
+    return !m->pending && !m68k_paula_holder(ctx, m->native) &&
+           CheckIO(m->native) && m->native->io_Message.mn_Node.ln_Type != NT_REPLYMSG;
+}
+
+static struct M68KIoMap *io_free_slot(struct M68KEmuContext *ctx)
+{
+    struct M68KIoMap *idle = NULL;
+
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (!m->native)
+            return m;
+        /* CheckIO alone can succeed while the final reply is still queued. */
+        if (!idle && audio_copy_idle(ctx, m))
+            idle = m;
+    }
+    if (idle)
+        m68k_release_audio_copy(ctx, idle);
+    return idle;
+}
+
+static struct M68KIoMap *io_open_slot(struct M68KEmuContext *ctx, ULONG addr)
+{
+    struct M68KIoMap *m = io_find(ctx, addr);
+
+    if (m)
+    {
+        /* Opening on this address explicitly replaces the old copy. */
+        if (!m->audio_owner || m68k_paula_holder(ctx, m->native) ||
+            !m68k_release_audio_copy(ctx, m))
+            return NULL;
+    }
+    return io_free_slot(ctx);
+}
+
+static BOOL audio_copy_reply_port(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    ULONG addr = m68k_read32(ctx, m->m68k + IO_REPLYPORT);
+    struct MsgPort *twin;
+    BOOL own;
+
+    if (!addr && m->ownport)
+        return TRUE;
+    if (addr && !m68k_in_mem(ctx, addr, 34))
+        return FALSE;
+    twin = io_reply_port(ctx, addr, &own);
+    if (!twin)
+        return FALSE;
+    if (m->ownport)
+        FreeVec(m->ownport);
+    m->ownport = own ? twin : NULL;
+    m->native->io_Message.mn_ReplyPort = twin;
+    return TRUE;
+}
+
+static struct M68KIoMap *audio_open_owner(struct M68KEmuContext *ctx, UWORD key,
+                                         struct M68KIoMap *owner)
+{
+    if (owner && (UWORD)((struct IOAudio *)owner->native)->ioa_AllocKey == key)
+        return owner;
+
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *entry = &ctx->ioreqs[i];
+
+        if (entry->native && entry->kind == DEV_AUDIO && !entry->audio_owner &&
+            (!owner || (UWORD)((struct IOAudio *)entry->native)->ioa_AllocKey == key))
+            owner = entry;
+    }
+    /* A copy can allocate its own key, or submit before it has one. */
+    return owner;
+}
+
+/* A non-audio request keeps the native reply port m68k_OpenDevice() gave
+   it, and io_in() does not read mn_ReplyPort. The program may set another
+   port between requests, or free its port and build a new one at the same
+   address, whose old twin m68k_port_twins_freed() has disarmed. So look
+   the guest port up again each time the request is handed to the device,
+   but only while the device does not hold it: not pending (set at submit,
+   cleared when the result is copied out) and complete by CheckIO(). A
+   request opened with no reply port keeps the bridge's own port, and a
+   guest port that is now zero or outside memory leaves the native one as
+   it is. If no native port can be had (no memory, shadow table full) the
+   old one stays: the request still has a live port to be replied to. */
+static void io_refresh_reply_port(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    struct MsgPort *port;
+    ULONG addr;
+    BOOL own;
+
+    if (m->ownport || m->pending || !CheckIO(m->native))
+        return;
+    addr = m68k_read32(ctx, m->m68k + IO_REPLYPORT);
+    if (!addr || !m68k_in_mem(ctx, addr, 34))
+        return;
+    port = m68k_port_twin(ctx, addr, &own);
+    if (port && port != m->native->io_Message.mn_ReplyPort)
+        m->native->io_Message.mn_ReplyPort = port;
+}
+
+/* A copied request shares the device open and owns its own native message.
+   Every submit path (BeginIO, DoIO, SendIO) starts here. */
+static struct M68KIoMap *io_submit_map(struct M68KEmuContext *ctx, ULONG addr)
+{
+    struct M68KIoMap *m = io_find(ctx, addr), *owner;
+    ULONG base;
+
+    if (m && !m->audio_owner)
+    {
+        if (m->kind != DEV_AUDIO)
+            io_refresh_reply_port(ctx, m);
+        return m;
+    }
+    if (!m68k_in_mem(ctx, addr, IOA_SIZE))
+        return NULL;
+    base = m68k_read32(ctx, addr + IO_DEVICE);
+    if (!base || base != M68KEmu_FindLibBase(ctx, "audio.device"))
+        return NULL;
+    owner = audio_open_owner(ctx, m68k_read16(ctx, addr + IOA_ALLOCKEY),
+                             m ? m->audio_owner : NULL);
+    if (!owner)
+        return NULL;
+    if (m)
+    {
+        if (!CheckIO(m->native) || m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG ||
+            (owner != m->audio_owner && !audio_copy_idle(ctx, m)) ||
+            !audio_copy_reply_port(ctx, m))
+            return NULL;
+        m->audio_owner = owner;
+        m->native->io_Device = owner->native->io_Device;
+        return m;
+    }
+    if (!(m = io_free_slot(ctx)))
+        return NULL;
+
+    m->native = AllocVec(sizeof(struct IOAudio), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!m->native)
+        return NULL;
+    m->m68k = addr;
+    if (!audio_copy_reply_port(ctx, m))
+    {
+        FreeVec(m->native);
+        m->native = NULL;
+        m->m68k = 0;
+        return NULL;
+    }
+    m->kind = DEV_AUDIO;
+    m->pending = FALSE;
+    m->audio_owner = owner;
+    m->native->io_Device = owner->native->io_Device;
+    m->native->io_Message.mn_Length = sizeof(struct IOAudio);
+    return m;
+}
+
+/* Exec DoIO and SendIO replace the entire flags byte. audio.device uses
+   the upper bits, so set only the quick bit before calling its vector. */
+static void audio_discard_write_msg(struct Message *msg)
+{
+    struct MsgPort *port = msg->mn_ReplyPort;
+
+    if (!port || msg->mn_Node.ln_Type != NT_REPLYMSG)
+        return;
+#if defined(__AROSEXEC_SMP__)
+    void *KernelBase = OpenResource("kernel.resource");
+    (void)KernelBase;   /* used by the KrnSpinLock() and KrnSpinUnLock() macros */
+#endif
+    Disable();
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinLock(&port->mp_SpinLock, NULL, SPINLOCK_MODE_WRITE);
+#endif
+    Remove(&msg->mn_Node);
+    msg->mn_Node.ln_Type = NT_FREEMSG;
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinUnLock(&port->mp_SpinLock);
+#endif
+    Enable();
+}
+
+static BYTE audio_write_prepare(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    struct IORequest *io = m->native;
+    struct Message *msg = &((struct IOAudio *)io)->ioa_WriteMsg;
+    ULONG addr = m->m68k, port;
+    BOOL own;
+
+    audio_discard_write_msg(msg);
+    msg->mn_ReplyPort = NULL;
+    msg->mn_Node.ln_Type = 0;
+    if (io->io_Command != CMD_WRITE || !(io->io_Flags & ADIOF_WRITEMESSAGE))
+        return 0;
+    if (!m68k_in_mem(ctx, addr, IOA_SIZE))
+        return IOERR_BADLENGTH;
+
+    port = m68k_read32(ctx, addr + IOA_WRITEMSG + IO_REPLYPORT);
+    if (port)
+    {
+        if (!m68k_in_mem(ctx, port, 34))
+            return IOERR_BADADDRESS;
+        msg->mn_ReplyPort = m68k_port_twin(ctx, port, &own);
+        if (!msg->mn_ReplyPort)
+            return IOERR_OPENFAIL;
+    }
+    msg->mn_Length = sizeof(*msg);
+    msg->mn_Node.ln_Type = NT_MESSAGE;
+    ctx->mem[addr + IOA_WRITEMSG + IO_MSGTYPE] = NT_MESSAGE;
+    return 0;
+}
+
+static void audio_begin(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
+{
+    struct IORequest *io = m->native;
+
+    io->io_Flags = flags;
+    io->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    m->pending = TRUE;
+    io->io_Error = audio_write_prepare(ctx, m);
+    if (!io->io_Error)
+    {
+        BeginIO(io);
+        audio_mirror_unported_start(ctx, m);
+    }
+    else if (!(io->io_Flags & IOF_QUICK))
+        ReplyMsg(&io->io_Message);
+    ctx->mem[m->m68k + IO_FLAGS] = io->io_Flags;
+    ctx->mem[m->m68k + IO_MSGTYPE] = io->io_Message.mn_Node.ln_Type;
+    if (io->io_Flags & IOF_QUICK)
+        m68k_ioreq_out(ctx, io);
+}
+
+/* ── the m68k device base: BeginIO/AbortIO and timer.device functions ── */
+static IPTR dev_BeginIO(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KIoMap *m = io_submit_map(ctx, M68KEmu_GetA(cpu, 1));
+    if (!m) return 0;
+    io_in(ctx, m);
+    if (m->kind == DEV_AUDIO)
+    {
+        audio_begin(ctx, m, m->native->io_Flags);
+        return 0;
+    }
+    if (input_request(ctx, m, m->native->io_Flags))
+        return 0;
+    m->pending = TRUE;
+    BeginIO(m->native);
+    if (m->native->io_Flags & IOF_QUICK) m68k_ioreq_out(ctx, m->native);
+    return 0;
+}
+
+static IPTR dev_AbortIO(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
+    /* only a request in flight: aborting an idle one is a no-op on AmigaOS */
+    if (m && m->pending && (m->kind == DEV_AUDIO || m->native->io_Unit) &&
+        !CheckIO(m->native))
+        AbortIO(m->native);
+    return 0;
+}
+
+static struct Device *timer_base(struct M68KEmuContext *ctx)
+{
+    ULONG i;
+    for (i = 0; i < M68KEMU_MAX_IOREQS; i++)
+        if (ctx->ioreqs[i].native && ctx->ioreqs[i].kind == DEV_TIMER)
+            return ctx->ioreqs[i].native->io_Device;
+    return NULL;
+}
+
+static void tv_get(struct M68KEmuContext *ctx, ULONG a, struct timeval *tv)
+{
+    tv->tv_secs = m68k_read32(ctx, a);
+    tv->tv_micro = m68k_read32(ctx, a + 4);
+}
+
+static void tv_put(struct M68KEmuContext *ctx, ULONG a, struct timeval *tv)
+{
+    m68k_write32(ctx, a, tv->tv_secs);
+    m68k_write32(ctx, a + 4, tv->tv_micro);
+}
+
+static IPTR tm_AddTime(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Device *TimerBase = timer_base(ctx);
+    struct timeval d, s;
+    if (!TimerBase) return 0;
+    tv_get(ctx, M68KEmu_GetA(cpu, 0), &d); tv_get(ctx, M68KEmu_GetA(cpu, 1), &s);
+    AddTime(&d, &s);
+    tv_put(ctx, M68KEmu_GetA(cpu, 0), &d);
+    return 0;
+}
+
+static IPTR tm_SubTime(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Device *TimerBase = timer_base(ctx);
+    struct timeval d, s;
+    if (!TimerBase) return 0;
+    tv_get(ctx, M68KEmu_GetA(cpu, 0), &d); tv_get(ctx, M68KEmu_GetA(cpu, 1), &s);
+    SubTime(&d, &s);
+    tv_put(ctx, M68KEmu_GetA(cpu, 0), &d);
+    return 0;
+}
+
+static IPTR tm_CmpTime(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Device *TimerBase = timer_base(ctx);
+    struct timeval d, s;
+    if (!TimerBase) return 0;
+    tv_get(ctx, M68KEmu_GetA(cpu, 0), &d); tv_get(ctx, M68KEmu_GetA(cpu, 1), &s);
+    return (IPTR)(ULONG)CmpTime(&d, &s);
+}
+
+static IPTR tm_ReadEClock(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Device *TimerBase = timer_base(ctx);
+    struct EClockVal ev;
+    ULONG f, a = M68KEmu_GetA(cpu, 0);
+    if (!TimerBase) return 0;
+    f = ReadEClock(&ev);
+    if (a) { m68k_write32(ctx, a, ev.ev_hi); m68k_write32(ctx, a + 4, ev.ev_lo); }
+    return f;
+}
+
+static IPTR tm_GetSysTime(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Device *TimerBase = timer_base(ctx);
+    struct timeval tv;
+    if (!TimerBase) return 0;
+    GetSysTime(&tv);
+    tv_put(ctx, M68KEmu_GetA(cpu, 0), &tv);
+    return 0;
+}
+
+static struct Device *console_base(struct M68KEmuContext *ctx)
+{
+    ULONG i;
+    for (i = 0; i < M68KEMU_MAX_IOREQS; i++)
+        if (ctx->ioreqs[i].native && ctx->ioreqs[i].kind == DEV_CONSOLE)
+            return ctx->ioreqs[i].native->io_Device;
+    return NULL;
+}
+
+/* m68k InputEvent: ie_Class 4, ie_SubClass 5, ie_Code 6, ie_Qualifier 8,
+   ie_position 10 (dead-key bytes for RAWKEY) */
+static IPTR con_RawKeyConvert(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct Device *ConsoleDevice = console_base(ctx);
+    struct InputEvent ie = { 0 };
+    ULONG mie = M68KEmu_GetA(cpu, 0), mbuf = M68KEmu_GetA(cpu, 1);
+    LONG len = (LONG)M68KEmu_GetD(cpu, 1);
+
+    if (!ConsoleDevice || !m68k_in_mem(ctx, mie, 14) || len < 0 || !m68k_in_mem(ctx, mbuf, (ULONG)len))
+        return (IPTR)-1;
+    ie.ie_Class     = ctx->mem[mie + 4];
+    ie.ie_SubClass  = ctx->mem[mie + 5];
+    ie.ie_Code      = m68k_read16(ctx, mie + 6);
+    ie.ie_Qualifier = m68k_read16(ctx, mie + 8);
+    CopyMem(ctx->mem + mie + 10, &ie.ie_position, 4);
+    /* an m68k KeyMap has a different layout: use the default one */
+    return (IPTR)RawKeyConvert(&ie, (STRPTR)(ctx->mem + mbuf), len, NULL);
+}
+
+static const struct M68KThunkEntry dev_std_tab[] = {
+    { 30, dev_BeginIO }, { 36, dev_AbortIO },
+};
+static const struct M68KThunkEntry dev_timer_tab[] = {
+    { 30, dev_BeginIO }, { 36, dev_AbortIO },
+    { 42, tm_AddTime }, { 48, tm_SubTime }, { 54, tm_CmpTime },
+    { 60, tm_ReadEClock }, { 66, tm_GetSysTime },
+};
+static const struct M68KThunkEntry dev_console_tab[] = {
+    { 30, dev_BeginIO }, { 36, dev_AbortIO }, { 48, con_RawKeyConvert },
+};
+
+/* exec -444: OpenDevice(A0=name, D0=unit, A1=ioRequest, D1=flags) -> D0 error */
+IPTR m68k_OpenDevice(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG mname = M68KEmu_GetA(cpu, 0), mio = M68KEmu_GetA(cpu, 1);
+    const char *name = mname ? (const char *)m68k_to_host(ctx, mname) : NULL;
+    struct MsgPort *port;
+    struct M68KIoMap *slot;
+    struct IORequest *io;
+    ULONG i, kind, size, devbase;
+    BOOL own;
+    BYTE err;
+
+    if (!name || !mio) return (IPTR)(LONG)IOERR_OPENFAIL;
+    for (i = 0; known_devices[i].name && strcmp(known_devices[i].name, name); i++)
+        ;
+    if (!known_devices[i].name)
+    {
+        m68k_log(ctx, "%s: %s is not supported for 68k programs yet",
+                 ctx->program_name[0] ? ctx->program_name : "68k program", name);
+        ctx->mem[mio + IO_ERROR] = (UBYTE)IOERR_OPENFAIL;
+        return (IPTR)(LONG)IOERR_OPENFAIL;
+    }
+    kind = known_devices[i].kind;
+    size = kind == DEV_TIMER ? sizeof(struct timerequest)
+         : kind == DEV_AUDIO ? sizeof(struct IOAudio) : sizeof(struct IOStdReq);
+    slot = io_open_slot(ctx, mio);
+    if (!slot) return (IPTR)(LONG)IOERR_OPENFAIL;
+
+    io = AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!io) return (IPTR)(LONG)IOERR_OPENFAIL;
+
+    port = io_reply_port(ctx, m68k_read32(ctx, mio + IO_REPLYPORT), &own);
+    if (!port)
+    {
+        FreeVec(io);
+        return (IPTR)(LONG)IOERR_OPENFAIL;
+    }
+    slot->ownport = own ? port : NULL;
+    if (!own)
+        io->io_Message.mn_Node.ln_Type = NT_REPLYMSG;
+    io->io_Message.mn_ReplyPort = port;
+    io->io_Message.mn_Length = size;
+    slot->m68k = mio;
+    slot->native = io;
+    slot->kind = kind;
+    slot->pending = FALSE;
+    io_in(ctx, slot);
+
+    if (own)
+        io_port_task(port, FindTask(NULL));
+    err = OpenDevice((CONST_STRPTR)name, M68KEmu_GetD(cpu, 0), io, M68KEmu_GetD(cpu, 1));
+    if (own)
+        io_port_task(port, NULL);
+    if (err)
+    {
+        slot->native = NULL;
+        slot->m68k = 0;
+        FreeVec(io);
+        if (own) FreeVec(port);
+        slot->ownport = NULL;
+        ctx->mem[mio + IO_ERROR] = (UBYTE)err;
+        return (IPTR)(LONG)err;
+    }
+    /* the program calls the device through io_Device: an m68k base with thunks */
+    devbase = M68KEmu_FindLibBase(ctx, name);
+    if (!devbase)
+        devbase = M68KEmu_SetupLibBase(ctx, ctx->num_libs, name, 16,
+                                       kind == DEV_TIMER ? dev_timer_tab :
+                                       kind == DEV_CONSOLE ? dev_console_tab : dev_std_tab,
+                                       kind == DEV_TIMER ? 7 : kind == DEV_CONSOLE ? 3 : 2, NULL, 0);
+    if (kind == DEV_AUDIO)
+    {
+        io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        ctx->mem[mio + IO_MSGTYPE] = NT_FREEMSG;
+    }
+    m68k_write32(ctx, mio + IO_DEVICE, devbase);
+    m68k_write32(ctx, mio + IO_UNIT, kind == DEV_AUDIO ? (ULONG)(IPTR)io->io_Unit : m68k_bptr_out(ctx, (BPTR)io->io_Unit));
+    if (kind == DEV_AUDIO)
+    {
+        m68k_write16(ctx, mio + IOA_ALLOCKEY, (UWORD)((struct IOAudio *)io)->ioa_AllocKey);
+        if (io->io_Unit)
+            m68k_paula_attach(ctx, io);
+    }
+    ctx->mem[mio + IO_ERROR] = 0;
+    return 0;
+}
+
+static BYTE io_wait(struct M68KIoMap *m)
+{
+    struct MsgPort *rp = m->native->io_Message.mn_ReplyPort;
+
+    /* A reply can arrive on the private queue or a disarmed port twin without
+       waking this task. Let Exec dequeue it once complete, even on another task. */
+    if (m->ownport || (rp && ((rp->mp_Flags & PF_ACTION) == PA_IGNORE ||
+                              rp->mp_SigTask != FindTask(NULL))))
+        while (!CheckIO(m->native))
+            Delay(1);
+    return WaitIO(m->native);
+}
+
+static void audio_drain(struct M68KIoMap *m)
+{
+    struct IORequest *io = m->native;
+
+    if (!CheckIO(io))
+        AbortIO(io);
+    if (io->io_Message.mn_Node.ln_Type == NT_REPLYMSG || !CheckIO(io))
+        io_wait(m);
+    audio_discard_write_msg(&((struct IOAudio *)io)->ioa_WriteMsg);
+}
+
+static void io_release(struct M68KIoMap *m)
+{
+    FreeVec(m->native);
+    if (m->ownport)
+        FreeVec(m->ownport);
+    memset(m, 0, sizeof(*m));
+}
+
+BOOL m68k_release_audio_copy(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    if (!m->audio_owner || !CheckIO(m->native))
+        return FALSE;
+    if (m68k_paula_holder(ctx, m->native))
+        m68k_paula_free(ctx);
+    audio_drain(m);
+    io_release(m);
+    return TRUE;
+}
+
+static void audio_close(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    if (m68k_paula_holder(ctx, m->native))
+        m68k_paula_free(ctx);
+    audio_drain(m);
+    if (!m->audio_owner)
+    {
+        for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+        {
+            struct M68KIoMap *copy = &ctx->ioreqs[i];
+
+            if (copy->audio_owner == m)
+            {
+                if (m68k_paula_holder(ctx, copy->native))
+                    m68k_paula_free(ctx);
+                audio_drain(copy);
+                io_release(copy);
+            }
+        }
+        /* audio.device can wait for ADCMD_FREE during its native close. */
+        if (m->ownport)
+            io_port_task(m->ownport, FindTask(NULL));
+        CloseDevice(m->native);
+    }
+    io_release(m);
+}
+
+void m68k_audio_cleanup(struct M68KEmuContext *ctx)
+{
+    m68k_paula_free(ctx);
+    for (ULONG i = 0; i < M68KEMU_MAX_IOREQS; i++)
+    {
+        struct M68KIoMap *m = &ctx->ioreqs[i];
+
+        if (m->native && m->kind == DEV_AUDIO && !m->audio_owner)
+            audio_close(ctx, m);
+    }
+}
+
+/* exec -450: CloseDevice(A1=ioRequest) */
+IPTR m68k_CloseDevice(struct M68KEmuContext *ctx, void *cpu)
+{
+    ULONG addr = M68KEmu_GetA(cpu, 1);
+    struct M68KIoMap *m = io_find(ctx, addr);
+
+    if (!m) return 0;
+    if (m->kind == DEV_AUDIO)
+    {
+        audio_close(ctx, m);
+        return 0;
+    }
+    if (m->kind == DEV_INPUT)
+    {
+        struct IORequest *io = m->native;
+
+        input_remove_handlers(ctx, m, NULL);
+        if (m->native != io || m->m68k != addr || m->kind != DEV_INPUT)
+            return 0;
+        if (input_handler_command(m) && m->native->io_Message.mn_Node.ln_Type == NT_REPLYMSG)
+            WaitIO(m->native);
+    }
+    CloseDevice(m->native);
+    FreeVec(m->native);
+    if (m->ownport) FreeVec(m->ownport);
+    m->ownport = NULL;
+    m->native = NULL;
+    m->m68k = 0;
+    return 0;
+}
+
+/* The m68k InputEvent union is four bytes, even when it holds an address.
+   The payload area after each shadow holds the largest known 68k payload
+   (IENewTablet, 32 bytes). Input task work and storage are bounded. */
+enum {
+    IE_NEXT = 0, IE_CLASS = 4, IE_SUBCLASS = 5, IE_CODE = 6, IE_QUALIFIER = 8,
+    IE_POSITION = 10, IE_SECONDS = 14, IE_MICROS = 18, IE_SIZE = 22,
+    IE_STRIDE = IE_SIZE + 32, INPUT_CHAIN_LIMIT = 64
+};
+
+union InputPayload
+{
+    struct IEPointerPixel pixel;
+    struct IEPointerTablet tablet;
+    struct IENewTablet newtablet;
+};
+
+struct M68KInputHandler
+{
+    struct Interrupt interrupt;
+    struct M68KInputHandler *next;
+    struct M68KEmuContext *ctx;
+    struct M68KIoMap *open;
+    struct Task *task;
+    ULONG guest, events;
+    struct timerequest timer;   /* used only by the input.device task */
+    struct InputEvent *original[INPUT_CHAIN_LIMIT];
+    struct {
+        ULONG guest;
+        struct InputEvent *origin;
+        struct InputEvent event;
+        union InputPayload payload;
+    } output[INPUT_CHAIN_LIMIT];
+};
+
+/* Interrupt offsets in the 68k ABI. The program can replace is_Data
+   and is_Code at any time while the Interrupt is installed. */
+enum { INPUT_PRI = 9, INPUT_DATA = 14, INPUT_CODE = 18, INPUT_INTERRUPT_SIZE = 22 };
+
+static ULONG input_guest_code(struct M68KEmuContext *ctx, ULONG guest)
+{
+    ULONG code;
+
+    if ((guest & 1) || !m68k_in_mem(ctx, guest, INPUT_INTERRUPT_SIZE))
+        return 0;
+    code = m68k_read32(ctx, guest + INPUT_CODE);
+    return !(code & 1) && m68k_in_mem(ctx, code, 4) ? code : 0;
+}
+
+static BOOL input_has_xy(const struct InputEvent *event)
+{
+    return event->ie_Class == IECLASS_RAWMOUSE || event->ie_Class == IECLASS_POINTERPOS ||
+           event->ie_Class == IECLASS_NEWMOUSE ||
+           (event->ie_Class == IECLASS_NEWPOINTERPOS && event->ie_SubClass == IESUBCLASS_COMPATIBLE);
+}
+
+static void input_event_to_guest(struct M68KEmuContext *ctx, ULONG addr, const struct InputEvent *event)
+{
+    ULONG pos = addr + IE_POSITION;
+
+    ctx->mem[addr + IE_CLASS] = event->ie_Class;
+    ctx->mem[addr + IE_SUBCLASS] = event->ie_SubClass;
+    m68k_write16(ctx, addr + IE_CODE, event->ie_Code);
+    m68k_write16(ctx, addr + IE_QUALIFIER, event->ie_Qualifier);
+    m68k_write32(ctx, addr + IE_SECONDS, event->ie_TimeStamp.tv_secs);
+    m68k_write32(ctx, addr + IE_MICROS, event->ie_TimeStamp.tv_micro);
+    m68k_write32(ctx, pos, 0);
+
+    if (event->ie_Class == IECLASS_RAWKEY)
+    {
+        ctx->mem[pos] = event->ie_Prev1DownCode;
+        ctx->mem[pos + 1] = event->ie_Prev1DownQual;
+        ctx->mem[pos + 2] = event->ie_Prev2DownCode;
+        ctx->mem[pos + 3] = event->ie_Prev2DownQual;
+    }
+    else if (input_has_xy(event))
+    {
+        m68k_write16(ctx, pos, event->ie_X);
+        m68k_write16(ctx, pos + 2, event->ie_Y);
+    }
+    else if (event->ie_Class == IECLASS_NEWPOINTERPOS && event->ie_EventAddress)
+    {
+        ULONG payload = addr + IE_SIZE;
+
+        /* Pointer fields within a payload stay on the native side. */
+        switch (event->ie_SubClass)
+        {
+        case IESUBCLASS_PIXEL:
+        {
+            const struct IEPointerPixel *p = event->ie_EventAddress;
+            m68k_write32(ctx, payload, 0);
+            m68k_write16(ctx, payload + 4, p->iepp_Position.X);
+            m68k_write16(ctx, payload + 6, p->iepp_Position.Y);
+            break;
+        }
+        case IESUBCLASS_TABLET:
+        {
+            const struct IEPointerTablet *p = event->ie_EventAddress;
+            m68k_write16(ctx, payload, p->iept_Range.X);
+            m68k_write16(ctx, payload + 2, p->iept_Range.Y);
+            m68k_write16(ctx, payload + 4, p->iept_Value.X);
+            m68k_write16(ctx, payload + 6, p->iept_Value.Y);
+            m68k_write16(ctx, payload + 8, p->iept_Pressure);
+            break;
+        }
+        case IESUBCLASS_NEWTABLET:
+        {
+            const struct IENewTablet *p = event->ie_EventAddress;
+            m68k_write32(ctx, payload, 0);
+            m68k_write16(ctx, payload + 4, p->ient_ScaledX);
+            m68k_write16(ctx, payload + 6, p->ient_ScaledY);
+            m68k_write16(ctx, payload + 8, p->ient_ScaledXFraction);
+            m68k_write16(ctx, payload + 10, p->ient_ScaledYFraction);
+            m68k_write32(ctx, payload + 12, p->ient_TabletX);
+            m68k_write32(ctx, payload + 16, p->ient_TabletY);
+            m68k_write32(ctx, payload + 20, p->ient_RangeX);
+            m68k_write32(ctx, payload + 24, p->ient_RangeY);
+            m68k_write32(ctx, payload + 28, 0);
+            break;
+        }
+        default:
+            return;
+        }
+        m68k_write32(ctx, pos, payload);
+    }
+}
+
+static BOOL input_payload_from_guest(struct M68KInputHandler *handler, ULONG addr,
+                                     struct InputEvent *event, union InputPayload *payload, ULONG count)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    APTR source = NULL;
+
+    /* A pointer into our payload area can borrow the native-only fields
+       of the corresponding event. An arbitrary guest address cannot. */
+    if (addr >= handler->events + IE_SIZE)
+    {
+        ULONG offset = addr - handler->events - IE_SIZE;
+        ULONG index = offset / IE_STRIDE;
+        if (index < count && offset % IE_STRIDE == 0 &&
+            handler->original[index]->ie_Class == event->ie_Class &&
+            handler->original[index]->ie_SubClass == event->ie_SubClass)
+            source = handler->original[index]->ie_EventAddress;
+    }
+    if (addr & 1)
+        return FALSE;
+    switch (event->ie_SubClass)
+    {
+    case IESUBCLASS_PIXEL:
+        if (!source || !m68k_in_mem(ctx, addr, 8))
+            return FALSE;
+        payload->pixel.iepp_Screen = ((struct IEPointerPixel *)source)->iepp_Screen;
+        if (!payload->pixel.iepp_Screen)
+            return FALSE;
+        payload->pixel.iepp_Position.X = (WORD)m68k_read16(ctx, addr + 4);
+        payload->pixel.iepp_Position.Y = (WORD)m68k_read16(ctx, addr + 6);
+        event->ie_EventAddress = &payload->pixel;
+        return TRUE;
+    case IESUBCLASS_TABLET:
+        if (!m68k_in_mem(ctx, addr, 10))
+            return FALSE;
+        payload->tablet.iept_Range.X = m68k_read16(ctx, addr);
+        payload->tablet.iept_Range.Y = m68k_read16(ctx, addr + 2);
+        payload->tablet.iept_Value.X = m68k_read16(ctx, addr + 4);
+        payload->tablet.iept_Value.Y = m68k_read16(ctx, addr + 6);
+        payload->tablet.iept_Pressure = (WORD)m68k_read16(ctx, addr + 8);
+        event->ie_EventAddress = &payload->tablet;
+        return TRUE;
+    case IESUBCLASS_NEWTABLET:
+        if (!m68k_in_mem(ctx, addr, 32))
+            return FALSE;
+        memset(&payload->newtablet, 0, sizeof(payload->newtablet));
+        if (source)
+        {
+            payload->newtablet.ient_CallBack = ((struct IENewTablet *)source)->ient_CallBack;
+            payload->newtablet.ient_TagList = ((struct IENewTablet *)source)->ient_TagList;
+        }
+        payload->newtablet.ient_ScaledX = m68k_read16(ctx, addr + 4);
+        payload->newtablet.ient_ScaledY = m68k_read16(ctx, addr + 6);
+        payload->newtablet.ient_ScaledXFraction = m68k_read16(ctx, addr + 8);
+        payload->newtablet.ient_ScaledYFraction = m68k_read16(ctx, addr + 10);
+        payload->newtablet.ient_TabletX = m68k_read32(ctx, addr + 12);
+        payload->newtablet.ient_TabletY = m68k_read32(ctx, addr + 16);
+        payload->newtablet.ient_RangeX = m68k_read32(ctx, addr + 20);
+        payload->newtablet.ient_RangeY = m68k_read32(ctx, addr + 24);
+        if (!payload->newtablet.ient_RangeX || !payload->newtablet.ient_RangeY)
+            return FALSE;
+        event->ie_EventAddress = &payload->newtablet;
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static BOOL input_event_from_guest(struct M68KInputHandler *handler, ULONG addr,
+                                   ULONG slot, ULONG count)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    struct InputEvent *event = &handler->output[slot].event;
+    ULONG pos = addr + IE_POSITION;
+
+    memset(event, 0, sizeof(*event));
+    event->ie_Class = ctx->mem[addr + IE_CLASS];
+    event->ie_SubClass = ctx->mem[addr + IE_SUBCLASS];
+    event->ie_Code = m68k_read16(ctx, addr + IE_CODE);
+    event->ie_Qualifier = m68k_read16(ctx, addr + IE_QUALIFIER);
+    event->ie_TimeStamp.tv_secs = m68k_read32(ctx, addr + IE_SECONDS);
+    event->ie_TimeStamp.tv_micro = m68k_read32(ctx, addr + IE_MICROS);
+
+    if (event->ie_Class == IECLASS_RAWKEY)
+    {
+        event->ie_Prev1DownCode = ctx->mem[pos];
+        event->ie_Prev1DownQual = ctx->mem[pos + 1];
+        event->ie_Prev2DownCode = ctx->mem[pos + 2];
+        event->ie_Prev2DownQual = ctx->mem[pos + 3];
+    }
+    else if (input_has_xy(event))
+    {
+        event->ie_X = (WORD)m68k_read16(ctx, pos);
+        event->ie_Y = (WORD)m68k_read16(ctx, pos + 2);
+    }
+    else
+    {
+        ULONG pointer = m68k_read32(ctx, pos);
+        if (pointer)
+            return event->ie_Class == IECLASS_NEWPOINTERPOS &&
+                   input_payload_from_guest(handler, pointer, event, &handler->output[slot].payload, count);
+        if (event->ie_Class == IECLASS_NEWPOINTERPOS)
+        {
+            if (event->ie_SubClass == IESUBCLASS_PIXEL)
+                return FALSE; /* Intuition dereferences the pixel payload and screen. */
+            if (event->ie_SubClass == IESUBCLASS_TABLET || event->ie_SubClass == IESUBCLASS_NEWTABLET)
+                return TRUE;
+        }
+
+        /* Keep opaque native addresses attached to the original event.
+           Never reinterpret guest data as a native object pointer. */
+        struct InputEvent *original = handler->output[slot].origin;
+        if (original && original->ie_Class == event->ie_Class && original->ie_SubClass == event->ie_SubClass)
+            event->ie_EventAddress = original->ie_EventAddress;
+        else if (event->ie_Class != IECLASS_NULL && event->ie_Class != IECLASS_TIMER &&
+                 event->ie_Class != IECLASS_DISKINSERTED && event->ie_Class != IECLASS_DISKREMOVED &&
+                 event->ie_Class != IECLASS_NEWPREFS)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static struct InputEvent *input_dispatch(struct M68KInputHandler *handler, struct InputEvent *head)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    struct M68KTaskState *owner = m68k_ts_find(ctx, handler->task);
+    ULONG regs[15] = {0};
+    ULONG in = 0, out = 0, addr, code;
+    struct InputEvent *event;
+
+    if (ctx->faulted || !owner ||
+        !(handler->task == ctx->emu_task ? ctx->running : owner->running))
+        return head;
+    if (!(code = input_guest_code(ctx, handler->guest)))
+        return head;
+
+    for (event = head; event && in < INPUT_CHAIN_LIMIT; event = event->ie_NextEvent, in++)
+    {
+        addr = handler->events + in * IE_STRIDE;
+        handler->original[in] = event;
+        input_event_to_guest(ctx, addr, event);
+        m68k_write32(ctx, addr + IE_NEXT, event->ie_NextEvent ? addr + IE_STRIDE : 0);
+    }
+    if (event)
+        return head;
+    regs[8] = head ? handler->events : 0;
+    regs[9] = m68k_read32(ctx, handler->guest + INPUT_DATA);
+    regs[14] = ctx->m68k_sysbase;
+    m68k_input_refresh_mouse(ctx);
+    if (!M68KEmu_CallInputCallback(ctx, code, regs, &addr) || ctx->faulted)
+        return head;
+
+    /* Validate and stage the entire result before changing any native node. */
+    while (addr)
+    {
+        ULONG offset = addr - handler->events;
+        ULONG index = offset / IE_STRIDE;
+        if (out == INPUT_CHAIN_LIMIT || (addr & 1) || !m68k_in_mem(ctx, addr, IE_SIZE))
+            return head;
+        for (ULONG i = 0; i < out; i++)
+            if (handler->output[i].guest == addr)
+                return head;
+        handler->output[out].guest = addr;
+        handler->output[out].origin = index < in && offset % IE_STRIDE == 0 ? handler->original[index] : NULL;
+        if (!input_event_from_guest(handler, addr, out, in))
+            return head;
+        out++;
+        addr = m68k_read32(ctx, addr + IE_NEXT);
+    }
+    event = NULL;
+    while (out)
+    {
+        --out;
+        struct InputEvent *next = handler->output[out].origin;
+        if (!next)
+            next = &handler->output[out].event;
+        else
+            *next = handler->output[out].event;
+        next->ie_NextEvent = event;
+        event = next;
+    }
+    return event;
+}
+
+/* The caller zeroes its stack port, including the unlocked SMP spinlock. */
+static void input_reply_port(struct MsgPort *port)
+{
+    port->mp_Node.ln_Type = NT_MSGPORT;
+    port->mp_Flags = PA_SIGNAL;
+    port->mp_SigBit = SIGB_SINGLE;
+    port->mp_SigTask = FindTask(NULL);
+    NEWLIST(&port->mp_MsgList);
+}
+
+static struct InputEvent *input_wait_dispatch(struct M68KInputHandler *handler, struct InputEvent *head)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    struct IORequest *timer = &handler->timer.tr_node;
+    struct MsgPort port = {0};
+
+    /* The timer reply wakes the bid on the lock's private bit. */
+    input_reply_port(&port);
+    port.mp_SigBit = SIGB_M68KEMU;
+    timer->io_Message.mn_ReplyPort = &port;
+    timer->io_Command = TR_ADDREQUEST;
+    handler->timer.tr_time.tv_secs = 0;
+    handler->timer.tr_time.tv_micro = 20000;
+
+    /* The bid waits in the lock's FIFO queue, which the instruction-boundary
+       yield sees. The timer lets input.device make progress if the guest is
+       in Forbid, Disable, or a native call that itself needs input.device. */
+    SendIO(timer);
+    if (m68k_gil_hold_until(ctx, timer))
+    {
+        if (!CheckIO(timer))
+            AbortIO(timer);
+        WaitIO(timer);
+        head = input_dispatch(handler, head);
+        m68k_gil_unhold(ctx);
+    }
+    else
+        WaitIO(timer);
+    SetSignal(0, SIGF_M68KEMU);
+    timer->io_Message.mn_ReplyPort = NULL;
+    return head;
+}
+
+static AROS_UFH2(struct InputEvent *, input_handler_entry,
+    AROS_UFHA(struct InputEvent *, head, A0),
+    AROS_UFHA(APTR, data, A1))
+{
+    AROS_USERFUNC_INIT
+    struct M68KInputHandler *handler = data;
+    struct M68KEmuContext *ctx = handler->ctx;
+
+    /* The device's own task is not a guest task. Take the program's lock
+       without waiting or publishing it as the guest's ThisTask. */
+    if (m68k_gil_try_hold(ctx))
+    {
+        head = input_dispatch(handler, head);
+        m68k_gil_unhold(ctx);
+    }
+    else
+        head = input_wait_dispatch(handler, head);
+    return head;
+    AROS_USERFUNC_EXIT
+}
+
+void m68k_input_init(struct M68KEmuContext *ctx)
+{
+    InitSemaphore(&ctx->input_control);
+}
+
+/* Keep handler records and their open requests stable across native DoIO.
+   Never wait for the control semaphore while holding the program lock. */
+static void input_control_obtain(struct M68KEmuContext *ctx)
+{
+    if (!AttemptSemaphore(&ctx->input_control))
+    {
+        m68k_gil_release(ctx);
+        ObtainSemaphore(&ctx->input_control);
+        m68k_gil_obtain(ctx);
+    }
+}
+
+static BYTE input_handler_io(struct M68KInputHandler *handler, UWORD command)
+{
+    struct M68KEmuContext *ctx = handler->ctx;
+    struct IOStdReq req = {0};
+    struct MsgPort port = {0};
+    BOOL held;
+    BYTE error;
+
+    /* A private reply port also works during teardown from a different
+       task, after the guest's original reply port may have gone away. */
+    input_reply_port(&port);
+    req.io_Message.mn_ReplyPort = &port;
+    req.io_Message.mn_Length = sizeof(req);
+    req.io_Device = handler->open->native->io_Device;
+    req.io_Unit = handler->open->native->io_Unit;
+    req.io_Command = command;
+    req.io_Data = &handler->interrupt;
+
+    /* input.device processes this request on the same task as callbacks.
+       Let callbacks take the program lock while the command is in flight.
+       Final context destruction may arrive without any guest task left. */
+    held = __atomic_load_n(&ctx->gil.owner, __ATOMIC_RELAXED) == port.mp_SigTask;
+    if (held)
+        m68k_gil_release(ctx);
+    error = (BYTE)DoIO((struct IORequest *)&req);
+    if (held)
+        m68k_gil_obtain(ctx);
+    return error;
+}
+
+static void input_unlink_handler(struct M68KInputHandler **link)
+{
+    struct M68KInputHandler *handler = *link;
+
+    *link = handler->next;
+    CloseDevice(&handler->timer.tr_node);
+    M68KEmu_HeapFree(handler->ctx, handler->events, INPUT_CHAIN_LIMIT * IE_STRIDE);
+    FreeVec(handler);
+}
+
+static void input_remove_handlers(struct M68KEmuContext *ctx, struct M68KIoMap *m, struct Task *task)
+{
+    struct M68KInputHandler **link = &ctx->input_handlers;
+    BOOL lock = m || task;
+
+    if (lock)
+    {
+        struct IORequest *io = m ? m->native : NULL;
+        ULONG addr = m ? m->m68k : 0;
+
+        input_control_obtain(ctx);
+        if (m && (m->native != io || m->m68k != addr || m->kind != DEV_INPUT))
+        {
+            ReleaseSemaphore(&ctx->input_control);
+            return;
+        }
+    }
+
+    while (*link)
+    {
+        struct M68KInputHandler *handler = *link;
+        if ((!m || handler->open == m) && (!task || handler->task == task))
+        {
+            /* AROS input.device accepts removal of an installed node for
+               the lifetime of the open and replies after unlinking it. */
+            input_handler_io(handler, IND_REMHANDLER);
+            input_unlink_handler(link);
+        }
+        else
+            link = &handler->next;
+    }
+    /* A CloseDevice caller still owns the GIL and can close its open
+       before another control command can access the request. */
+    if (lock)
+        ReleaseSemaphore(&ctx->input_control);
+}
+
+void m68k_input_task_end(struct M68KEmuContext *ctx)
+{
+    input_remove_handlers(ctx, NULL, FindTask(NULL));
+}
+
+void m68k_input_cleanup(struct M68KEmuContext *ctx)
+{
+    input_remove_handlers(ctx, NULL, NULL);
+    M68KEmu_FreeInputCallback(ctx);
+}
+
+static BYTE input_handler_request(struct M68KEmuContext *ctx, struct M68KIoMap *m)
+{
+    ULONG guest = m68k_read32(ctx, m->m68k + IO_DATA);
+    struct M68KInputHandler **link = &ctx->input_handlers;
+    struct M68KInputHandler *handler;
+    BYTE error;
+
+    while (*link && (*link)->guest != guest)
+        link = &(*link)->next;
+    if (m->native->io_Command == IND_REMHANDLER)
+    {
+        if (!*link)
+            return IOERR_BADADDRESS;
+        error = input_handler_io(*link, IND_REMHANDLER);
+        if (!error)
+            input_unlink_handler(link);
+        return error;
+    }
+    if (*link)
+        return IOERR_UNITBUSY;
+    if (!input_guest_code(ctx, guest))
+        return IOERR_BADADDRESS;
+    handler = AllocVec(sizeof(*handler), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!handler)
+        return IOERR_OPENFAIL;
+    handler->ctx = ctx;
+    handler->events = M68KEmu_HeapAlloc(ctx, INPUT_CHAIN_LIMIT * IE_STRIDE, 0);
+    if (!handler->events || !M68KEmu_PrepareInputCallback(ctx))
+    {
+        if (handler->events)
+            M68KEmu_HeapFree(ctx, handler->events, INPUT_CHAIN_LIMIT * IE_STRIDE);
+        FreeVec(handler);
+        return IOERR_OPENFAIL;
+    }
+    handler->open = m;
+    handler->task = FindTask(NULL);
+    handler->guest = guest;
+    handler->timer.tr_node.io_Message.mn_Length = sizeof(handler->timer);
+    if (OpenDevice(TIMERNAME, UNIT_MICROHZ, &handler->timer.tr_node, 0))
+    {
+        M68KEmu_HeapFree(ctx, handler->events, INPUT_CHAIN_LIMIT * IE_STRIDE);
+        FreeVec(handler);
+        return IOERR_OPENFAIL;
+    }
+    handler->interrupt.is_Node.ln_Type = NT_INTERRUPT;
+    handler->interrupt.is_Node.ln_Name = (STRPTR)"m68kemu input handler";
+    handler->interrupt.is_Node.ln_Pri = (BYTE)ctx->mem[guest + INPUT_PRI];
+    handler->interrupt.is_Data = handler;
+    handler->interrupt.is_Code = (VOID_FUNC)input_handler_entry;
+    error = input_handler_io(handler, IND_ADDHANDLER);
+    handler->next = ctx->input_handlers;
+    ctx->input_handlers = handler;
+    if (error)
+        input_unlink_handler(&ctx->input_handlers);
+    return error;
+}
+
+static void input_handler_complete(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
+{
+    struct IORequest *io = m->native;
+    ULONG addr = m->m68k;
+
+    input_control_obtain(ctx);
+    if (m->native == io && m->m68k == addr && m->kind == DEV_INPUT)
+    {
+        io->io_Error = input_handler_request(ctx, m);
+        io->io_Flags = flags;
+        io->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        if (!(flags & IOF_QUICK))
+            ReplyMsg(&io->io_Message);
+        m68k_ioreq_out(ctx, io);
+    }
+    ReleaseSemaphore(&ctx->input_control);
+}
+
+/* Events written with IND_WRITEEVENT are translated before submission. */
+static struct InputEvent input_events[16];
+
+/* A handler command completes here, replied with the given flags: TRUE.
+   Other commands go on to input.device, events to write translated first. */
+static BOOL input_request(struct M68KEmuContext *ctx, struct M68KIoMap *m, UBYTE flags)
+{
+    struct IOStdReq *sr = (struct IOStdReq *)m->native;
+    ULONG a = m->m68k, e;
+    int n = 0;
+
+    if (input_handler_command(m))
+    {
+        input_handler_complete(ctx, m, flags);
+        return TRUE;
+    }
+    if (m->kind != DEV_INPUT || m->native->io_Command != IND_WRITEEVENT)
+        return FALSE;
+    for (e = m68k_read32(ctx, a + IO_DATA); m68k_in_mem(ctx, e, 22) && n < 16; e = m68k_read32(ctx, e), n++)
+    {
+        struct InputEvent *ie = &input_events[n];
+        memset(ie, 0, sizeof(*ie));
+        ie->ie_Class = ctx->mem[e + 4];
+        ie->ie_SubClass = ctx->mem[e + 5];
+        ie->ie_Code = m68k_read16(ctx, e + 6);
+        ie->ie_Qualifier = m68k_read16(ctx, e + 8);
+        ie->ie_X = (WORD)m68k_read16(ctx, e + 10);
+        ie->ie_Y = (WORD)m68k_read16(ctx, e + 12);
+        if (n)
+            input_events[n - 1].ie_NextEvent = ie;
+    }
+    sr->io_Data = n ? &input_events[0] : NULL;
+    sr->io_Length = sizeof(struct InputEvent);
+    return FALSE;
+}
+
+/* exec -456: DoIO(A1) -> D0 error */
+IPTR m68k_DoIO(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KIoMap *m = io_submit_map(ctx, M68KEmu_GetA(cpu, 1));
+    BYTE err;
+    if (!m) return (IPTR)(LONG)IOERR_NOCMD;
+    io_in(ctx, m);
+    if (m->kind == DEV_AUDIO)
+    {
+        if (m->ownport)
+            io_port_task(m->ownport, FindTask(NULL));
+        audio_begin(ctx, m, IOF_QUICK);
+        m68k_gil_release(ctx);
+        err = WaitIO(m->native);
+        if (m->ownport)
+            io_port_task(m->ownport, NULL);
+        m68k_gil_obtain(ctx);
+        if (m->pending)
+            m68k_ioreq_out(ctx, m->native);
+        m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        return (IPTR)(LONG)err;
+    }
+    {
+        struct IORequest *io = m->native;
+        ULONG addr = m->m68k;
+
+        /* A handler command can let go of the program's lock: a request
+           another task closed meanwhile has no result left to give. */
+        if (input_request(ctx, m, IOF_QUICK))
+            return (IPTR)(LONG)(m->native == io && m->m68k == addr && m->kind == DEV_INPUT ?
+                                io->io_Error : IOERR_NOCMD);
+    }
+    if (m->ownport)
+        io_port_task(m->ownport, FindTask(NULL));
+    m68k_gil_release(ctx);
+    err = DoIO(m->native);
+    if (m->ownport)
+        io_port_task(m->ownport, NULL);
+    m68k_gil_obtain(ctx);
+    m68k_ioreq_out(ctx, m->native);
+    return (IPTR)(LONG)err;
+}
+
+/* exec -462: SendIO(A1) */
+IPTR m68k_SendIO(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KIoMap *m = io_submit_map(ctx, M68KEmu_GetA(cpu, 1));
+    if (!m) return 0;
+    io_in(ctx, m);
+    if (m->kind == DEV_AUDIO)
+    {
+        audio_begin(ctx, m, 0);
+        return 0;
+    }
+    if (input_request(ctx, m, 0))
+        return 0;
+    m->pending = TRUE;
+    SendIO(m->native);
+    return 0;
+}
+
+/* exec -468: CheckIO(A1) -> D0 ioRequest or NULL */
+IPTR m68k_CheckIO(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
+    if (!m) return 0;
+    if (!CheckIO(m->native)) return 0;
+    if (m->kind != DEV_AUDIO || m->pending)
+        m68k_ioreq_out(ctx, m->native);
+    return m->m68k;
+}
+
+/* exec -474: WaitIO(A1) -> D0 error */
+IPTR m68k_WaitIO(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
+    BYTE err;
+    if (!m) return (IPTR)(LONG)IOERR_NOCMD;
+    if (input_handler_command(m))
+    {
+        /* Handler controls complete before the submission thunk returns. */
+        err = WaitIO(m->native);
+        m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+        m68k_ioreq_out(ctx, m->native);
+        return (IPTR)(LONG)err;
+    }
+    m68k_gil_release(ctx);
+    err = io_wait(m);
+    m68k_gil_obtain(ctx);
+    if (m->kind != DEV_AUDIO || m->pending)
+        m68k_ioreq_out(ctx, m->native);
+    if (m->kind == DEV_AUDIO)
+        m->native->io_Message.mn_Node.ln_Type = NT_FREEMSG;
+    return (IPTR)(LONG)err;
+}
+
+/* exec -480: AbortIO(A1) */
+IPTR m68k_AbortIO(struct M68KEmuContext *ctx, void *cpu)
+{
+    struct M68KIoMap *m = io_find(ctx, M68KEmu_GetA(cpu, 1));
+    /* only a request in flight: aborting an idle one is a no-op on AmigaOS */
+    if (m && m->pending && (m->kind == DEV_AUDIO || m->native->io_Unit) &&
+        !CheckIO(m->native))
+        AbortIO(m->native);
+    return 0;
+}

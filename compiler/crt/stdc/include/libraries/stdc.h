@@ -13,14 +13,15 @@
 
 #include <setjmp.h>
 
-struct StdCBase
-{
+struct __locale;
+
+struct StdCBase {
     struct Library lib;
 
     /* ctype.h */
-    const unsigned short int * __ctype_b;
-    const unsigned char * __ctype_toupper;
-    const unsigned char * __ctype_tolower;
+    const unsigned short int *__ctype_b;
+    const unsigned char *__ctype_toupper;
+    const unsigned char *__ctype_tolower;
 
     /* errno.h */
     int _errno;
@@ -37,8 +38,16 @@ struct StdCBase
     /* time.h - constant tables shared with the re-entrant (_r) variants in
        posixc.library (initialised by stdc.library, see __stdc_time.c) */
     const char         *__time_monthdays;    /* [11] days per month        */
-    const char        (*__time_wday_name)[3];/* [7][3] weekday name table   */
-    const char        (*__time_mon_name)[3]; /* [12][3] month name table    */
+    const char (*__time_wday_name)[3];       /* [7][3] weekday name table   */
+    const char (*__time_mon_name)[3];        /* [12][3] month name table    */
+
+    /* locale.h - for stdcio and posixc (stdc.library 0.54): the program's
+       global locale, the one setlocale() changes; and the task storage
+       slot (task.resource) of a task's own locale, a struct __locale *
+       that takes the global one's place for that task, or 0. posixc's
+       uselocale() sets the slot; stdc only reads it. */
+    struct __locale    *__locale_cur;
+    LONG                __locale_slot;
 };
 
 __BEGIN_DECLS
@@ -52,6 +61,7 @@ int *__stdc_set_errorptr(int *errorptr);
 int *__stdc_get_errorptr(void);
 void __stdc_set_exitjmp(jmp_buf exitjmp, jmp_buf previousjmp);
 void __stdc_jmp2exit(int normal, int returncode) __noreturn;
+void __stdc_set_taskexit(void (*taskexit)(int returncode));
 void *__stdc_set_fpuprivate(void *fpuprivate);
 void *__stdc_get_fpuprivate(void);
 int __stdc_mb_cur_max(void);

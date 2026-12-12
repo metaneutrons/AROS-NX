@@ -1033,6 +1033,10 @@ WORD cmdIntXFerRootHub(struct IOUsbHWReq *ioreq,
         return(UHIOERR_STALL);
     }
 
+#if defined(__AROSEXEC_SMP__)
+    /* the interrupt handler adds to the change map */
+    xhciUnitLock(unit);
+#endif
     if(unit->hu_RootPortChanges) {
         KPRINTF(1, "Immediate Portchange map %04lx\n", unit->hu_RootPortChanges);
         if((unit->hu_RootHubPorts < 8) || (ioreq->iouh_Length == 1)) {
@@ -1049,12 +1053,18 @@ WORD cmdIntXFerRootHub(struct IOUsbHWReq *ioreq,
             ioreq->iouh_Actual = 3;
         }
         unit->hu_RootPortChanges = 0;
+#if defined(__AROSEXEC_SMP__)
+        xhciUnitUnlock(unit);
+#endif
         return(0);
     }
+#if defined(__AROSEXEC_SMP__)
+    xhciUnitUnlock(unit);
+#endif
     ioreq->iouh_Req.io_Flags &= ~IOF_QUICK;
-    Disable();
+    xhciUnitLock(unit);
     AddTail(&unit->hu_RHIOQueue, (struct Node *) ioreq);
-    Enable();
+    xhciUnitUnlock(unit);
     return(RC_DONTREPLY);
 }
 /* \\\ */
@@ -1108,9 +1118,9 @@ WORD cmdControlXFer(struct IOUsbHWReq *ioreq,
             return prep;
     }
 
-    Disable();
+    xhciUnitLock(unit);
     AddTail(&hc->hc_CtrlXFerQueue, (struct Node *) ioreq);
-    Enable();
+    xhciUnitUnlock(unit);
     SureCause(base, &hc->hc_CompleteInt);
 
     KPRINTF(10, "UHCMD_CONTROLXFER processed ioreq: 0x%p\n", ioreq);
@@ -1167,9 +1177,9 @@ WORD cmdBulkXFer(struct IOUsbHWReq *ioreq,
             return prep;
     }
 
-    Disable();
+    xhciUnitLock(unit);
     AddTail(&hc->hc_BulkXFerQueue, (struct Node *) ioreq);
-    Enable();
+    xhciUnitUnlock(unit);
     SureCause(base, &hc->hc_CompleteInt);
 
     KPRINTF(10, "UHCMD_BULKXFER processed ioreq: 0x%p\n", ioreq);
@@ -1226,9 +1236,9 @@ WORD cmdIsoXFer(struct IOUsbHWReq *ioreq,
             return prep;
     }
 
-    Disable();
+    xhciUnitLock(unit);
     AddTail(&hc->hc_IsoXFerQueue, (struct Node *) ioreq);
-    Enable();
+    xhciUnitUnlock(unit);
     SureCause(base, &hc->hc_CompleteInt);
 
     KPRINTF(10, "UHCMD_ISOXFER processed ioreq: 0x%p\n", ioreq);
@@ -1286,9 +1296,9 @@ WORD cmdIntXFer(struct IOUsbHWReq *ioreq,
             return prep;
     }
 
-    Disable();
+    xhciUnitLock(unit);
     AddTail(&hc->hc_IntXFerQueue, (struct Node *) ioreq);
-    Enable();
+    xhciUnitUnlock(unit);
     SureCause(base, &hc->hc_CompleteInt);
 
     KPRINTF(10, "UHCMD_INTXFER processed ioreq: 0x%p\n", ioreq);
@@ -1319,7 +1329,7 @@ WORD cmdFlush(struct IOUsbHWReq *ioreq,
     pciusbDebug("UHW", DEBUGCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET "\n", __func__, ioreq, unit);
 
 
-    Disable();
+    xhciUnitLock(unit);
     cmpioreq = (struct IOUsbHWReq *) unit->hu_RHIOQueue.lh_Head;
     while(((struct Node *) cmpioreq)->ln_Succ) {
         Remove(&cmpioreq->iouh_Req.io_Message.mn_Node);
@@ -1357,6 +1367,7 @@ WORD cmdFlush(struct IOUsbHWReq *ioreq,
             ReplyMsg(&cmpioreq->iouh_Req.io_Message);
             cmpioreq = (struct IOUsbHWReq *) hc->hc_BulkXFerQueue.lh_Head;
         }
+        cmpioreq = (struct IOUsbHWReq *) hc->hc_TDQueue.lh_Head;
         while(((struct Node *) cmpioreq)->ln_Succ) {
             xhciFreeAsyncContext(hc, unit, cmpioreq);
             cmpioreq->iouh_Req.io_Error = IOERR_ABORTED;
@@ -1372,7 +1383,7 @@ WORD cmdFlush(struct IOUsbHWReq *ioreq,
         }
         hc = (struct PCIController *) hc->hc_Node.ln_Succ;
     }
-    Enable();
+    xhciUnitUnlock(unit);
     /* Return success
     */
     return RC_OK;
@@ -1441,6 +1452,7 @@ WORD cmdAddIsoHandler(struct IOUsbHWReq *ioreq,
         requested_ptds = 2;
 
     if(rtn->rtn_PTDs && rtn->rtn_PTDCount != requested_ptds) {
+        xhciFreeIsochIO(hc, rtn);
         FreeMem(rtn->rtn_PTDs, rtn->rtn_PTDCount * sizeof(struct PTDNode *));
         rtn->rtn_PTDs = NULL;
         rtn->rtn_PTDCount = 0;
@@ -1456,34 +1468,6 @@ WORD cmdAddIsoHandler(struct IOUsbHWReq *ioreq,
         AddTail((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
         Enable();
         return UHIOERR_OUTOFMEMORY;
-    }
-
-    for(UWORD ptdidx = 0; ptdidx < rtn->rtn_PTDCount; ptdidx++) {
-        struct PTDNode *ptd = rtn->rtn_PTDs[ptdidx];
-
-        if(!ptd) {
-            ptd = AllocMem(sizeof(*ptd), MEMF_CLEAR);
-            if(!ptd) {
-                for(UWORD freectr = 0; freectr < ptdidx; freectr++) {
-                    if(rtn->rtn_PTDs[freectr])
-                        FreeMem(rtn->rtn_PTDs[freectr], sizeof(struct PTDNode));
-                    rtn->rtn_PTDs[freectr] = NULL;
-                }
-                Disable();
-                AddTail((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
-                Enable();
-                return UHIOERR_OUTOFMEMORY;
-            }
-            rtn->rtn_PTDs[ptdidx] = ptd;
-        } else {
-            bzero(ptd, sizeof(*ptd));
-            rtn->rtn_PTDs[ptdidx] = ptd;
-        }
-
-        ptd->ptd_Length = ioreq->iouh_MaxPktSize;
-        ptd->ptd_PktCount = 1;
-        ptd->ptd_PktLength[0] = ioreq->iouh_MaxPktSize;
-        ptd->ptd_Flags = (ioreq->iouh_Flags & UHFF_SPLITTRANS) ? PTDF_SITD : 0;
     }
 
     rtn->rtn_PTDCount = requested_ptds;
@@ -1548,6 +1532,7 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
 {
     struct PCIController *hc;
     struct RTIsoNode *rtn;
+    struct IOUsbHWRTIso *urti;
 
     pciusbDebug("UHW", DEBUGCOLOR_SET "%s(0x%p, 0x%p)" DEBUGCOLOR_RESET "\n", __func__, ioreq, unit);
 
@@ -1556,6 +1541,8 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
     if(!hc) {
         return(UHIOERR_HOSTERROR);
     }
+
+    ObtainSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
 
     Disable();
     rtn = (struct RTIsoNode *) hc->hc_RTIsoHandlers.mlh_Head;
@@ -1567,15 +1554,19 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
     }
     if(!rtn->rtn_Node.mln_Succ) {
         Enable();
+        ReleaseSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
         KPRINTF(200, "UHCMD_REMISOHANDLER unable to find RTIso handler\n", ioreq);
         return(UHIOERR_BADPARAMS);
     }
-    Remove((struct Node *) rtn);
 
-    rtn->rtn_RTIso->urti_DriverPrivate1 = NULL;
-    rtn->rtn_RTIso = NULL;
+    Remove((struct Node *) rtn);
+    urti = rtn->rtn_RTIso;
+    if(urti)
+        urti->urti_DriverPrivate1 = NULL;
+    Enable();
 
     xhciFreeIsochIO(hc, rtn);
+    rtn->rtn_RTIso = NULL;
 
     if(rtn->rtn_PTDs) {
         FreeMem(rtn->rtn_PTDs, rtn->rtn_PTDCount * sizeof(struct PTDNode *));
@@ -1583,8 +1574,11 @@ WORD cmdRemIsoHandler(struct IOUsbHWReq *ioreq,
         rtn->rtn_PTDCount = 0;
     }
 
+    Disable();
     AddHead((struct List *) &unit->hu_FreeRTIsoNodes, (struct Node *) &rtn->rtn_Node);
     Enable();
+
+    ReleaseSemaphore(&xhciGetHCPrivate(hc)->xhc_DevLock);
 
     KPRINTF(10, "UHCMD_REMISOHANDLER processed ioreq: 0x%08lx\n", ioreq);
     return(RC_OK);
@@ -1631,18 +1625,11 @@ WORD cmdStartRTIso(struct IOUsbHWReq *ioreq,
         return(UHIOERR_BADPARAMS);
     }
 
-    UWORD prefill = (rtn->rtn_PTDCount > 1) ? 2 : 1;
-    for(UWORD cnt = 0; cnt < prefill; cnt++) {
-        WORD queueresult = RC_OK;
-        queueresult = xhciQueueIsochIO(hc, rtn);
-        if(queueresult != RC_OK) {
-            Enable();
-            return queueresult;
-        }
+    if(!xhciRefillIsochIO(hc, rtn, TRUE)) {
+        /* not one request could be prepared */
+        Enable();
+        return UHIOERR_NAKTIMEOUT;
     }
-
-    for(UWORD cnt = 0; cnt < prefill; cnt++)
-        xhciStartIsochIO(hc, rtn);
 
     Enable();
 
@@ -1795,12 +1782,12 @@ BOOL cmdAbortIO(struct IOUsbHWReq *ioreq, struct PCIDevice *base)
 
     pciusbDebug("UHW", DEBUGCOLOR_SET "%s(0x%p)" DEBUGCOLOR_RESET "\n", __func__, ioreq);
 
-    Disable();
+    xhciUnitLock(unit);
     cmpioreq = (struct IOUsbHWReq *) unit->hu_RHIOQueue.lh_Head;
     while(((struct Node *) cmpioreq)->ln_Succ) {
         if(ioreq == cmpioreq) {
             Remove(&ioreq->iouh_Req.io_Message.mn_Node);
-            Enable();
+            xhciUnitUnlock(unit);
             return TRUE;
         }
         cmpioreq = (struct IOUsbHWReq *) cmpioreq->iouh_Req.io_Message.mn_Node.ln_Succ;
@@ -1852,9 +1839,17 @@ BOOL cmdAbortIO(struct IOUsbHWReq *ioreq, struct PCIDevice *base)
             cmpioreq = (struct IOUsbHWReq *) hc->hc_TDQueue.lh_Head;
             while(((struct Node *) cmpioreq)->ln_Succ) {
                 if(ioreq == cmpioreq) {
-                    xhciFreeAsyncContext(hc, unit, ioreq);
-                    Enable();
+                    struct pciusbXHCIIODevPrivate *dp = (struct pciusbXHCIIODevPrivate *)ioreq->iouh_DriverPrivate1;
                     ioreq->iouh_Req.io_Error = IOERR_ABORTED;
+                    if(dp) {
+                        /* its TD is on the ring: the event task takes it back and replies it */
+                        dp->dpAbort = TRUE;
+                        xhciUnitUnlock(unit);
+                        SureCause(base, &hc->hc_CompleteInt);
+                        return TRUE;
+                    }
+                    xhciFreeAsyncContext(hc, unit, ioreq);
+                    xhciUnitUnlock(unit);
                     TermIO(ioreq, base);
                     return TRUE;
                 }
@@ -1863,9 +1858,16 @@ BOOL cmdAbortIO(struct IOUsbHWReq *ioreq, struct PCIDevice *base)
             cmpioreq = (struct IOUsbHWReq *) hc->hc_PeriodicTDQueue.lh_Head;
             while(((struct Node *) cmpioreq)->ln_Succ) {
                 if(ioreq == cmpioreq) {
-                    xhciFreePeriodicContext(hc, unit, ioreq);
-                    Enable();
+                    struct pciusbXHCIIODevPrivate *dp = (struct pciusbXHCIIODevPrivate *)ioreq->iouh_DriverPrivate1;
                     ioreq->iouh_Req.io_Error = IOERR_ABORTED;
+                    if(dp) {
+                        dp->dpAbort = TRUE;
+                        xhciUnitUnlock(unit);
+                        SureCause(base, &hc->hc_CompleteInt);
+                        return TRUE;
+                    }
+                    xhciFreePeriodicContext(hc, unit, ioreq);
+                    xhciUnitUnlock(unit);
                     TermIO(ioreq, base);
                     return TRUE;
                 }
@@ -1878,7 +1880,7 @@ BOOL cmdAbortIO(struct IOUsbHWReq *ioreq, struct PCIDevice *base)
         }
         hc = (struct PCIController *) hc->hc_Node.ln_Succ;
     }
-    Enable();
+    xhciUnitUnlock(unit);
 
     if(foundit) {
         ioreq->iouh_Req.io_Error = IOERR_ABORTED;
@@ -1900,7 +1902,7 @@ void uhwCheckRootHubChanges(struct PCIUnit *unit)
 
     if(unit->hu_RootPortChanges && unit->hu_RHIOQueue.lh_Head->ln_Succ) {
         KPRINTF(1, "Portchange map %04lx\n", unit->hu_RootPortChanges);
-        Disable();
+        xhciUnitLock(unit);
         ioreq = (struct IOUsbHWReq *) unit->hu_RHIOQueue.lh_Head;
         while(((struct Node *) ioreq)->ln_Succ) {
             Remove(&ioreq->iouh_Req.io_Message.mn_Node);
@@ -1921,7 +1923,7 @@ void uhwCheckRootHubChanges(struct PCIUnit *unit)
             ioreq = (struct IOUsbHWReq *) unit->hu_RHIOQueue.lh_Head;
         }
         unit->hu_RootPortChanges = 0;
-        Enable();
+        xhciUnitUnlock(unit);
     }
 }
 /* \\\ */
@@ -1998,6 +2000,14 @@ AROS_INTH1(uhwNakTimeoutInt, struct PCIUnit *,  unit)
             xhciUpdateFrameCounter(hc);
             framecnt = hc->hc_FrameCounter;
 
+#if defined(__AROSEXEC_SMP__)
+            /*
+             * The queues, and the private data of the requests on them, are
+             * changed by tasks on other CPUs: walked under the unit lock,
+             * which xhciAbortRequest() relies on as well.
+             */
+            xhciUnitLock(unit);
+#endif
             for(cnt = 0; cnt < 3; cnt++) {
                 switch(cnt) {
                 case 2:
@@ -2012,6 +2022,13 @@ AROS_INTH1(uhwNakTimeoutInt, struct PCIUnit *,  unit)
                 }
                 // Timeout active transfers
                 ForeachNode(TOList, ioreq) {
+                    struct pciusbXHCIIODevPrivate *dp = (struct pciusbXHCIIODevPrivate *)ioreq->iouh_DriverPrivate1;
+
+                    if((cnt < 2) && dp && dp->dpAbort) {
+                        /* still waiting to be taken back from the controller */
+                        causeint = TRUE;
+                        continue;
+                    }
                     if(cnt < 1) {
                         if(ioreq->iouh_Flags & UHFF_NAKTIMEOUT) {
                             if(ioreq->iouh_DriverPrivate1) {
@@ -2029,12 +2046,20 @@ AROS_INTH1(uhwNakTimeoutInt, struct PCIUnit *,  unit)
                         if((unit->hu_NakTimeoutFrame[devadrep]) && (framecnt > unit->hu_NakTimeoutFrame[devadrep])) {
                             KPRINTF(200, "xHCI: HC 0x%p NAK timeout %ld, IOReq=%p\n", hc, unit->hu_NakTimeoutFrame[devadrep], ioreq);
                             ioreq->iouh_Req.io_Error = UHIOERR_NAKTIMEOUT;
-                            xhciAbortRequest(hc, ioreq);
+                            if((cnt == 1) && dp) {
+                                dp->dpAbort = TRUE;
+                                unit->hu_NakTimeoutFrame[devadrep] = 0;
+                                causeint = TRUE;
+                            } else
+                                xhciAbortRequest(hc, ioreq);
                         } else if(unit->hu_NakTimeoutFrame[devadrep])
                             causeint = TRUE;
                     }
                 }
             }
+#if defined(__AROSEXEC_SMP__)
+            xhciUnitUnlock(unit);
+#endif
         }
         if(causeint) {
             SureCause(base, &hc->hc_CompleteInt);

@@ -59,6 +59,8 @@ static char sccsid[] = "@(#)res_send.c	6.27 (Berkeley) 2/24/91";
 #include <kern/amiga_netdb.h>
 #include <stdio.h>
 
+#include <net/netcore_map.h>        /* always the last include */
+
 #ifndef AMITCP /* AmiTCP has this in the SocketBase */
 static int res_sock = -1;	/* socket used for communications */
 #endif
@@ -75,6 +77,58 @@ static int res_sock = -1;	/* socket used for communications */
 extern const char *const __sys_errlist[];
 #define Perror(string) Printf("%s: %s\n", string, __sys_errlist[readErrnoValue(libPtr)])
 
+/*
+ * The name at p, of labels and not compressed, against the one at q, whatever
+ * the case of its letters (RFC 1035 section 2.3.3; some servers give them
+ * back as asked, some not). The length of both, 0 if they differ or run
+ * beyond an end.
+ */
+static int
+res_nameeq(const u_char *p, const u_char *pe, const u_char *q, const u_char *qe)
+{
+    const u_char *start = p;
+    int l, c, d;
+
+    do {
+        if(p >= pe || q >= qe || *p != *q || (*p & INDIR_MASK) != 0)
+            return 0;
+        l = *p;
+        if(l >= pe - p || l >= qe - q)
+            return 0;
+        p++, q++;
+        for(c = l; c > 0; c--, p++, q++) {
+            d = *p ^ *q;
+            if(d != 0 && (d != 0x20 || (*p | 0x20) < 'a' || (*p | 0x20) > 'z'))
+                return 0;
+        }
+    } while(l != 0);
+    return p - start;
+}
+
+/*
+ * Whether answer is one to query: RFC 5452 section 9.1 wants the ID, and the
+ * name, the class and the type asked for (the addresses and ports are the
+ * connected socket's to match). A datagram that is none is not a reply of any
+ * kind, whatever it says.
+ */
+static int
+res_isanswer(const char *query, int qlen, const char *answer, int alen)
+{
+    const HEADER *qh = (const HEADER *)query, *ah = (const HEADER *)answer;
+    const u_char *q = (const u_char *)query, *a = (const u_char *)answer;
+    int n;
+
+    if(alen < (int)sizeof(HEADER) || ah->id != qh->id || !ah->qr ||
+            ah->opcode != qh->opcode || ah->qdcount != qh->qdcount)
+        return 0;
+    if(ntohs(qh->qdcount) != 1)                 /* nothing asked by name */
+        return 1;
+    n = res_nameeq(q + sizeof(HEADER), q + qlen, a + sizeof(HEADER), a + alen);
+    return n > 0 && qlen - (int)sizeof(HEADER) >= n + QFIXEDSZ &&
+           alen - (int)sizeof(HEADER) >= n + QFIXEDSZ &&
+           bcmp(q + sizeof(HEADER) + n, a + sizeof(HEADER) + n, QFIXEDSZ) == 0;
+}
+
 int
 res_send(struct SocketBase 	*libPtr,
          const char 		*buf,
@@ -86,13 +140,13 @@ res_send(struct SocketBase 	*libPtr,
     int try, v_circuit, resplen, nscount;
     int gotsomewhere = 0, connected = 0;
     int connreset = 0;
-    u_short id, len;
+    u_short len;
     char *cp;
     fd_set dsmask;
     struct timeval timeout;
-    struct in_addr *ns;
-    struct sockaddr_in host;
-    HEADER *hp = (HEADER *) buf;
+    struct sockaddr_storage *ns;   /* current nameserver (AF_INET or AF_INET6) */
+    socklen_t hlen;                /* length of the sockaddr ns points at */
+    int sock_af = AF_UNSPEC;       /* family res_sock was opened for */
     HEADER *anhp = (HEADER *) answer;
     u_char terrno = ETIMEDOUT;
 #define JUNK_SIZE 512
@@ -109,7 +163,6 @@ res_send(struct SocketBase 	*libPtr,
 #endif /* RES_DEBUG */
 
     v_circuit = (_res.options & RES_USEVC) || buflen > PACKETSZ;
-    id = hp->id;
     /*
      * Send request, RETRY times, or until successful
      */
@@ -121,22 +174,22 @@ res_send(struct SocketBase 	*libPtr,
 #endif
                     nscount = 0;
                     DRES(Printf("Retry #%ld\n", (long)try);)
-                    for(ns = _res.nsaddr_list; ns->s_addr; ns++) {
+                    for(ns = _res.nsaddr_list; ns->ss_family; ns++) {
                         nscount++;
+                        /* ns is a fully-formed sockaddr (family + port + addr);
+                         * pick the matching length for connect(). */
+                        hlen = (ns->ss_family == AF_INET6)
+                                   ? sizeof(struct sockaddr_in6)
+                                   : sizeof(struct sockaddr_in);
 #if defined(__AROS__)
-                        D(bug("[AROSTCP](res_send.c) res_send: Querying server #%ld address = %s\n", (long)nscount,
-                              __inet_ntoa(ns->s_addr, libPtr)));
+                        D(bug("[AROSTCP](res_send.c) res_send: Querying server #%ld (family %d)\n",
+                              (long)nscount, (int)ns->ss_family));
 #endif
 
 #ifdef RES_DEBUG
-                        Printf("Querying server #%ld address = %s\n", (long)nscount,
-                               __Inet_NtoA(ns->s_addr, libPtr));
+                        Printf("Querying server #%ld (family %d)\n", (long)nscount,
+                               (int)ns->ss_family);
 #endif /* RES_DEBUG */
-                        host.sin_len = sizeof(host);
-                        host.sin_family = AF_INET;
-                        host.sin_port = htons(NAMESERVER_PORT);
-                        host.sin_addr.s_addr = ns->s_addr;
-                        aligned_bzero_const(&host.sin_zero, sizeof(host.sin_zero));
 usevc:
                         if(v_circuit) {
 #if defined(__AROS__)
@@ -149,8 +202,14 @@ usevc:
                              * at most one attempt per server.
                              */
                             try = _res.retry;
+                            /* A socket left open from a server of a different
+                             * family cannot reach this one; drop it first. */
+                            if(res_sock >= 0 && sock_af != (int)ns->ss_family) {
+                                (void) __CloseSocket(res_sock, libPtr);
+                                res_sock = -1;
+                            }
                             if(res_sock < 0) {
-                                res_sock = __socket(AF_INET, SOCK_STREAM, 0, libPtr);
+                                res_sock = __socket(ns->ss_family, SOCK_STREAM, 0, libPtr);
                                 if(res_sock < 0) {
 #if defined(__AROS__)
                                     D(bug("[AROSTCP](res_send.c) res_send: Failed to create socket!!\n"));
@@ -161,12 +220,13 @@ usevc:
 #endif /* RES_DEBUG */
                                     continue;
                                 }
+                                sock_af = ns->ss_family;
 #if defined(__AROS__)
                                 D(bug("[AROSTCP](res_send.c) res_send: created socket %d\n", res_sock));
 #endif
                                 if(__connect(res_sock,
-                                             (struct sockaddr *)&host,
-                                             sizeof(struct sockaddr), libPtr) < 0) {
+                                             (struct sockaddr *)ns,
+                                             hlen, libPtr) < 0) {
 #if defined(__AROS__)
                                     D(bug("[AROSTCP](res_send.c) res_send: Failed to connect\n"));
 #endif
@@ -280,6 +340,12 @@ usevc:
                                         break;
                                 }
                             }
+                            if(!res_isanswer(buf, buflen, answer,
+                                             truncated ? anslen : resplen)) {
+                                (void) __CloseSocket(res_sock, libPtr);
+                                res_sock = -1;
+                                continue;
+                            }
                         } else {
 #if defined(__AROS__)
                             D(bug("[AROSTCP](res_send.c) res_send: Using datagrams\n"));
@@ -295,7 +361,7 @@ usevc:
                                 res_sock = -1;
                                 connected = 0;
                             }
-                            res_sock = __socket(AF_INET, SOCK_DGRAM, 0, libPtr);
+                            res_sock = __socket(ns->ss_family, SOCK_DGRAM, 0, libPtr);
                             if(res_sock < 0) {
 #if defined(__AROS__)
                                 D(bug("[AROSTCP](res_send.c) res_send: Failed to create socket\n"));
@@ -306,6 +372,7 @@ usevc:
 #endif /* RES_DEBUG */
                                 continue;
                             }
+                            sock_af = ns->ss_family;
                             /*
                              * I'm tired of answering this question, so:
                              * On a 4.3BSD+ machine (client and server,
@@ -341,8 +408,8 @@ usevc:
                              */
                             if(connected == 0) {
                                 if(__connect(res_sock,
-                                             (struct sockaddr *)&host,
-                                             sizeof(struct sockaddr),
+                                             (struct sockaddr *)ns,
+                                             hlen,
                                              libPtr) < 0) {
 #if defined(__AROS__)
                                     D(bug("[AROSTCP](res_send.c) res_send: Error connecting\n"));
@@ -424,9 +491,10 @@ wait:
                                 continue;
                             }
                             gotsomewhere = 1;
-                            if(id != anhp->id) {
+                            if(!res_isanswer(buf, buflen, answer, resplen)) {
                                 /*
-                                 * response from old query, ignore it
+                                 * response from old query, or one forged:
+                                 * ignore it
                                  */
 #ifdef RES_DEBUG
                                 Printf("old answer:\n");
@@ -469,7 +537,7 @@ wait:
                          * close the socket.
                          */
                         if((v_circuit &&
-                                ((_res.options & RES_USEVC) == 0 || ns->s_addr != 0)) ||
+                                ((_res.options & RES_USEVC) == 0 || ns->ss_family != 0)) ||
                                 (_res.options & RES_STAYOPEN) == 0) {
 #if defined(__AROS__)
                             D(bug("[AROSTCP](res_send.c) res_send: Closing socket\n"));

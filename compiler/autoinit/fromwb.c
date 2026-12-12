@@ -1,5 +1,5 @@
 /*
-    Copyright (C) 2009, The AROS Development Team. All rights reserved.
+    Copyright (C) 2009-2026, The AROS Development Team. All rights reserved.
 
     Desc: autoinit library - handle program started from workbench.
 */
@@ -10,15 +10,7 @@
 #include <proto/dos.h>
 #include <workbench/startup.h>
 
-/*
-   Guarded so a build can raise it without editing this file; see
-   mmakefile.src for the AUTOINIT_DEBUG shorthand.  These functions run
-   between a loaded program's entry point and its main(), a stretch that is
-   otherwise silent, so a program that hangs in it produces no output at all.
-*/
-#ifndef DEBUG
 #define DEBUG 0
-#endif
 #include <aros/debug.h>
 
 struct WBStartup *WBenchMsg;
@@ -44,9 +36,20 @@ static void __startup_fromwb(struct ExecBase *SysBase)
         __argv = (char **) WBenchMsg;
         __argc = 0;
 
-        /* WB started processes' pr_CurrentDir = BNULL */
-        curdir = DupLock(WBenchMsg->sm_ArgList->wa_Lock);
-        CurrentDir(curdir);
+        /*
+         * WB started processes' pr_CurrentDir = BNULL.
+         *
+         * Neither the message nor an argument list is certain: GetMsg()
+         * answers NULL when the port was woken without one, and a WBStartup
+         * may carry no arguments (sm_ArgList == NULL). A program started
+         * with neither a CLI nor a Workbench message - from a debug agent,
+         * say - took a null pointer here.
+         */
+        if (WBenchMsg && WBenchMsg->sm_ArgList)
+        {
+            curdir = DupLock(WBenchMsg->sm_ArgList->wa_Lock);
+            CurrentDir(curdir);
+        }
 
         D(bug("[startup] Started from Workbench\n"));
     }
